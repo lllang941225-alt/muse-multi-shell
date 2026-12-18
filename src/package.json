@@ -1,0 +1,14 @@
+{
+  "description": "Windows 多账号壳：一个窗口管理多个 muse.ai 账号，登录在官方页面完成，账号间登录态与代理完全隔离。",
+  "devDependencies": {
+    "electron": "38.2.0"
+  },
+  "license": "MIT",
+  "main": "main.js",
+  "name": "muse-multi-shell",
+  "productName": "Muse 多账号壳",
+  "scripts": {
+    "start": "electron ."
+  },
+  "version": "1.2.0"
+}

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>muse 浪潮专用多开</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div id="traffic">
+      <button id="btn-close" class="light red" title="关闭"></button>
+      <button id="btn-min" class="light yellow" title="最小化"></button>
+      <button id="btn-max" class="light green" title="最大化 / 还原"></button>
+    </div>
+    <div id="app-title">muse 浪潮专用多开</div>
+    <div id="account-list"></div>
+    <button id="btn-add" class="side-btn">＋ 添加账号</button>
+    <button id="btn-batch" class="side-btn">⇪ 批量导入节点</button>
+    <div id="update-banner" class="hidden"></div>
+    <div id="side-foot">
+      <button id="btn-settings" class="side-btn small">⚙ 设置与备份</button>
+      <div id="side-hint">Ctrl+1~9 切号 · 右键账号更多操作</div>
+    </div>
+  </aside>
+
+  <main id="main">
+    <div id="topbar">
+      <div id="topbar-title">未选择账号</div>
+      <div id="topbar-actions">
+        <button id="btn-reload" class="tool-btn" title="刷新当前账号页面">↻ 刷新</button>
+        <button id="btn-split" class="tool-btn" title="双开并排第二个账号">◫ 双开</button>
+        <button id="btn-popout" class="tool-btn" title="把当前账号弹成独立窗口">⧉ 弹出窗口</button>
+        <button id="btn-top" class="tool-btn" title="窗口置顶开关">📌 置顶</button>
+      </div>
+    </div>
+    <div id="findbar" class="hidden">
+      <input id="find-input" placeholder="在当前账号页面查找…">
+      <span id="find-count"></span>
+      <button id="find-prev" class="tool-btn" title="上一个">↑</button>
+      <button id="find-next" class="tool-btn" title="下一个（回车）">↓</button>
+      <button id="find-close" class="tool-btn" title="关闭（Esc）">✕</button>
+    </div>
+    <div id="slots">
+      <section class="slot" id="slot-primary">
+        <div class="slot-head" id="head-primary"></div>
+        <div class="slot-body" id="body-primary">
+          <div class="placeholder" id="placeholder-primary"></div>
+        </div>
+      </section>
+      <section class="slot hidden" id="slot-secondary">
+        <div class="slot-head">
+          <select id="split-picker"></select>
+          <button id="btn-split-close" class="tool-btn" title="关闭双开">✕</button>
+        </div>
+        <div class="slot-body" id="body-secondary">
+          <div class="placeholder" id="placeholder-secondary"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<div id="context-menu" class="hidden"></div>
+
+<div id="modal-backdrop" class="hidden">
+  <div id="modal"></div>
+</div>
+
+<div id="lock-screen" class="hidden">
+  <div id="lock-card">
+    <div id="lock-icon">🔒</div>
+    <h1>muse 浪潮专用多开</h1>
+    <p>输入启动密码解锁</p>
+    <input id="lock-input" type="password" placeholder="启动密码" autocomplete="off">
+    <button id="lock-btn" class="primary-btn">解锁</button>
+    <div id="lock-error"></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
