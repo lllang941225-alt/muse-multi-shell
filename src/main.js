@@ -41,7 +41,8 @@ let settings = {
   openAtLogin: false,
   alwaysOnTop: false,
   externalInBrowser: true, // non-muse.ai links open in system browser
-  theme: 'system', // 'system' | 'light' | 'dark'
+  theme: 'system', // legacy 'system'|'light'|'dark', kept in sync with uiTheme
+  uiTheme: null, // v1.3.1: macos|darkpro|cream|swiss|lavender|strawberry|matcha|honey|latte (null = migrate)
   bgPreset: 'default', // default|ocean|sunset|forest|night|white|black|custom
   bgDim: 0, // background dim overlay strength, 0-80 (%)
   sleepMinutes: 10, // inactive view sleep delay; 0 = never (v1.2)
@@ -57,6 +58,13 @@ let settings = {
   screenshotMode: 'file', // file|clipboard
 };
 const THEME_MODES = ['system', 'light', 'dark'];
+const UI_THEMES = ['macos', 'darkpro', 'cream', 'swiss',
+  'lavender', 'strawberry', 'matcha', 'honey', 'latte'];
+const UI_THEME_WINDOW_BG = {
+  macos: '#ececf0', darkpro: '#131318', cream: '#fdf1e0', swiss: '#ffffff',
+  lavender: '#f1ecfb', strawberry: '#fff3ec', matcha: '#f3f6ea',
+  honey: '#fdf6e3', latte: '#f6efe6',
+};
 const BG_PRESETS = ['default', 'ocean', 'sunset', 'forest', 'night', 'white', 'black', 'custom'];
 const BG_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
 const BG_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
@@ -93,6 +101,13 @@ const saveSettings = () => saveJson(settingsFile(), settings);
 
 function sanitizeAppearance() {
   if (!THEME_MODES.includes(settings.theme)) settings.theme = 'system';
+  // v1.3.1 migration: old forced-dark users land on B (darkpro),
+  // everyone else on A (macos). After that uiTheme is authoritative
+  // and legacy `theme` just mirrors it for downgrade compatibility.
+  if (!UI_THEMES.includes(settings.uiTheme)) {
+    settings.uiTheme = settings.theme === 'dark' ? 'darkpro' : 'macos';
+  }
+  settings.theme = settings.uiTheme === 'darkpro' ? 'dark' : 'light';
   if (!BG_PRESETS.includes(settings.bgPreset)) settings.bgPreset = 'default';
   const dim = Math.round(Number(settings.bgDim));
   settings.bgDim = Number.isFinite(dim) ? Math.min(80, Math.max(0, dim)) : 0;
@@ -100,10 +115,9 @@ function sanitizeAppearance() {
 
 function applyTheme() {
   sanitizeAppearance();
-  nativeTheme.themeSource = settings.theme;
+  nativeTheme.themeSource = settings.uiTheme === 'darkpro' ? 'dark' : 'light';
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setBackgroundColor(
-      nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ececf0');
+    mainWindow.setBackgroundColor(UI_THEME_WINDOW_BG[settings.uiTheme]);
   }
 }
 
@@ -648,7 +662,7 @@ function popOut(id) {
     width: 1180, height: 820, minWidth: 800, minHeight: 560,
     title: `${account.name} · muse 浪潮专用多开`,
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#f5f5f7',
+    backgroundColor: UI_THEME_WINDOW_BG[settings.uiTheme] || '#ececf0',
   });
   entry.popped = win;
   win.contentView.addChildView(entry.view);
@@ -1111,7 +1125,7 @@ function createMainWindow() {
     frame: false,
     alwaysOnTop: !!settings.alwaysOnTop,
     icon: path.join(__dirname, 'assets', 'icon.png'),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ececf0',
+    backgroundColor: UI_THEME_WINDOW_BG[settings.uiTheme] || '#ececf0',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       sandbox: true,
@@ -1279,6 +1293,7 @@ function publicState() {
       alwaysOnTop: !!settings.alwaysOnTop,
       externalInBrowser: settings.externalInBrowser !== false,
       theme: THEME_MODES.includes(settings.theme) ? settings.theme : 'system',
+      uiTheme: UI_THEMES.includes(settings.uiTheme) ? settings.uiTheme : 'macos',
       bgPreset: BG_PRESETS.includes(settings.bgPreset) ? settings.bgPreset : 'default',
       bgDim: Math.min(80, Math.max(0, Math.round(Number(settings.bgDim)) || 0)),
       sleepMinutes: SLEEP_CHOICES.includes(settings.sleepMinutes)
@@ -1367,9 +1382,17 @@ function registerIpc() {
       return publicState();
     }
     // Appearance settings are strings/numbers, validated against lists.
-    if (key === 'theme') {
+    if (key === 'uiTheme') {
+      if (!UI_THEMES.includes(value)) return publicState();
+      settings.uiTheme = value;
+      saveSettings();
+      applyTheme(); // also mirrors legacy theme + window bg
+      return publicState();
+    }
+    if (key === 'theme') { // legacy, no longer sent by the UI
       if (!THEME_MODES.includes(value)) return publicState();
       settings.theme = value;
+      settings.uiTheme = value === 'dark' ? 'darkpro' : 'macos';
       saveSettings();
       applyTheme();
       return publicState();

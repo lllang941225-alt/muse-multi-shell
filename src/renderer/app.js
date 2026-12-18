@@ -17,6 +17,17 @@ const accountById = (id) => state.accounts.find((a) => a.id === id) || null;
 
 // ---------- appearance (theme / background) ----------
 
+const UI_THEMES = [
+  ['macos', 'A · macOS 毛玻璃', '浅色毛玻璃侧边栏，软蓝强调'],
+  ['darkpro', 'B · 深色专业', '深炭黑底，蓝紫渐变，发光状态点'],
+  ['cream', 'C · 奶油橙', '暖奶油底，橙色强调，大圆角卡片'],
+  ['swiss', 'D · 极简瑞士', '纯白底，细分隔线，红色强调，等宽数据字'],
+  ['lavender', 'L · 薰衣草云朵', '淡紫粉彩，云朵大圆角，柔和梦幻'],
+  ['strawberry', 'M · 草莓奶油', '象牙奶油底，草莓粉强调，烘焙甜感'],
+  ['matcha', 'N · 抹茶奶油', '奶油白，抹茶绿强调，清新咖啡馆'],
+  ['honey', 'O · 蜂蜜黄油', '暖奶油，蜂蜜琥珀黄，阳光感'],
+  ['latte', 'P · 咖啡拿铁', '奶泡米，咖啡棕强调，温暖咖啡馆'],
+];
 const BG_PRESET_LABELS = [
   ['default', '默认'], ['ocean', '海蓝'], ['sunset', '晚霞'], ['forest', '森绿'],
   ['night', '暗夜'], ['white', '纯白'], ['black', '纯黑'], ['custom', '自定义'],
@@ -41,8 +52,9 @@ function applyAppearance() {
     }
   }
   const root = document.documentElement;
-  if (s.theme === 'light' || s.theme === 'dark') root.dataset.theme = s.theme;
-  else delete root.dataset.theme; // follow system
+  // v1.3.1: nine UI themes; main migrates old light/dark users.
+  root.dataset.uiTheme = UI_THEMES.some(([k]) => k === s.uiTheme)
+    ? s.uiTheme : 'macos';
   root.style.setProperty('--bg-dim', String((s.bgDim || 0) / 100));
   const preset = s.bgPreset || 'default';
   if (preset !== 'custom') {
@@ -767,10 +779,14 @@ function openSettingsModal() {
       ${label}
     </label>
     ${hint ? `<div class="note" style="margin:0 0 4px 26px">${hint}</div>` : ''}`;
-  const themeMode = s.theme || 'system';
+  const uiTheme = s.uiTheme || 'macos';
   const bgPreset = s.bgPreset || 'default';
-  const themeBtn = (mode, label) =>
-    `<button data-theme-mode="${mode}" class="${themeMode === mode ? 'on' : ''}">${label}</button>`;
+  const themeCards = UI_THEMES.map(([key, name, desc]) => `
+    <button class="theme-card ${uiTheme === key ? 'selected' : ''}" data-ui-theme="${key}">
+      <span class="theme-preview" data-ui-theme="${key}"></span>
+      <span class="theme-name">${name}</span>
+      <span class="theme-desc">${desc}</span>
+    </button>`).join('');
   const swatches = BG_PRESET_LABELS.map(([key, label]) =>
     `<button class="bg-swatch ${bgPreset === key ? 'selected' : ''}" data-bg="${key}"
        ${key === 'custom' && bgImageCache.dataUrl
@@ -779,11 +795,9 @@ function openSettingsModal() {
   openModal(`
     <h2>设置与备份</h2>
     <h3>外观</h3>
-    <label>主题</label>
-    <div class="segmented" id="s-theme">
-      ${themeBtn('system', '跟随系统')}${themeBtn('light', '浅色')}${themeBtn('dark', '深色')}
-    </div>
-    <label>背景</label>
+    <label>界面主题（点选即时切换，只换壳的界面，页面本身不变）</label>
+    <div class="theme-grid" id="s-ui-theme">${themeCards}</div>
+    <label>背景（叠加在主题之上；选「默认」用主题自带背景）</label>
     <div class="bg-swatches" id="s-bg">${swatches}</div>
     <div class="modal-actions" style="margin-top:10px">
       <button class="ghost-btn" id="s-bg-choose">选择背景图片…</button>
@@ -944,13 +958,13 @@ function openSettingsModal() {
     // On success the app relaunches itself.
   });
   // Appearance controls: apply immediately, keep the modal open.
-  const markTheme = () => document.querySelectorAll('[data-theme-mode]').forEach((b) =>
-    b.classList.toggle('on', b.dataset.themeMode === (state.settings || {}).theme));
+  const markTheme = () => document.querySelectorAll('.theme-card').forEach((b) =>
+    b.classList.toggle('selected', b.dataset.uiTheme === (state.settings || {}).uiTheme));
   const markBg = () => document.querySelectorAll('.bg-swatch').forEach((b) =>
     b.classList.toggle('selected', b.dataset.bg === (state.settings || {}).bgPreset));
-  document.querySelectorAll('[data-theme-mode]').forEach((btn) => {
+  document.querySelectorAll('.theme-card').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      state = await window.shell.setSetting('theme', btn.dataset.themeMode);
+      state = await window.shell.setSetting('uiTheme', btn.dataset.uiTheme);
       applyAppearance();
       markTheme();
     });
