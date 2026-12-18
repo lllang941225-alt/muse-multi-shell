@@ -50,7 +50,6 @@ contextBridge.exposeInMainWorld('shell', {
   screenshot: (id) => ipcRenderer.invoke('account:screenshot', id),
   sleepAll: () => ipcRenderer.invoke('accounts:sleep-all'),
   wakeAll: () => ipcRenderer.invoke('accounts:wake-all'),
-  probeLatency: () => ipcRenderer.invoke('latency:probe'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   applyUpdate: () => ipcRenderer.invoke('update:apply'),
   onBadge: (cb) => ipcRenderer.on('badge:update', (_e, p) => cb(p)),
@@ -65,7 +64,6 @@ contextBridge.exposeInMainWorld('shell', {
   onUpdateAvailable: (cb) => ipcRenderer.on('update:available', (_e, p) => cb(p)),
   onUpdateProgress: (cb) => ipcRenderer.on('update:progress', (_e, p) => cb(p)),
   onAvatar: (cb) => ipcRenderer.on('avatar:update', (_e, p) => cb(p)),
-  onLatency: (cb) => ipcRenderer.on('latency:update', (_e, p) => cb(p)),
   onExit: (cb) => ipcRenderer.on('exit:update', (_e, p) => cb(p)),
   onSidebarToggle: (cb) => ipcRenderer.on('sidebar:toggle', () => cb()),
 });

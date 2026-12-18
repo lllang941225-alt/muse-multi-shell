@@ -19,7 +19,7 @@ const accountById = (id) => state.accounts.find((a) => a.id === id) || null;
 
 const UI_THEMES = [
   ['macos', 'A · macOS 毛玻璃', '浅色毛玻璃侧边栏，软蓝强调'],
-  ['darkpro', 'B · 深色专业', '深炭黑底，蓝紫渐变，发光状态点'],
+  ['darkpro', 'B · 深色专业', '深炭黑底，蓝紫渐变'],
   ['cream', 'C · 奶油橙', '暖奶油底，橙色强调，大圆角卡片'],
   ['swiss', 'D · 极简瑞士', '纯白底，细分隔线，红色强调，等宽数据字'],
   ['lavender', 'L · 薰衣草云朵', '淡紫粉彩，云朵大圆角，柔和梦幻'],
@@ -125,25 +125,6 @@ function expiryLabel(a) {
   return { text: `登录剩 ${days} 天`, cls: '' };
 }
 
-function subLabel(a) {
-  const parts = [];
-  if (popped.has(a.id)) parts.push('独立窗口中');
-  else if (sleeping.has(a.id) && a.id !== state.activeId && a.id !== state.splitId) {
-    parts.push('已休眠');
-  }
-  if (a.proxyMode === 'vless') {
-    parts.push(a.nodeSummary ? `节点 ${a.nodeSummary}` : 'VLESS 节点');
-  } else if (a.proxy && a.proxy.host && a.proxyMode !== 'direct') {
-    parts.push(`代理 ${a.proxy.host}:${a.proxy.port}`);
-  }
-  const lat = (state.latency || {})[a.id];
-  if (lat !== undefined && lat !== null) {
-    parts.push(lat < 0 ? '节点超时' : `${Math.round(lat)}ms`);
-  }
-  if (a.exitIp) parts.push(`出口 ${a.exitIp}`);
-  return parts.join(' · ') || 'muse.ai';
-}
-
 function resetLabel(a) {
   if (!a.resetAt) return null;
   const ms = Date.parse(a.resetAt) - Date.now();
@@ -175,14 +156,6 @@ function avatarHtml(a) {
     ${badges.has(a.id) ? '<span class="badge"></span>' : ''}</div>`;
 }
 
-function statusDot(a) {
-  if (badges.has(a.id)) return '<span class="status-dot replying" title="有新回复"></span>';
-  const awake = !sleeping.has(a.id) || a.id === state.activeId || a.id === state.splitId || popped.has(a.id);
-  return awake
-    ? '<span class="status-dot online" title="在线"></span>'
-    : '<span class="status-dot asleep" title="已休眠"></span>';
-}
-
 function visibleAccounts() {
   let list = state.accounts.slice();
   const q = searchQuery.trim().toLowerCase();
@@ -210,31 +183,20 @@ function accountEl(a) {
   el.innerHTML = `
     ${avatarHtml(a)}
     <div class="account-meta">
-      <div class="account-name">${statusDot(a)}${escapeHtml(a.name)}${shared
+      <div class="account-name">${escapeHtml(a.name)}${shared
         ? '<span class="warn-dot" title="与另一个账号共用同一出口，可能串 IP / 连坐">⚠</span>' : ''}</div>
-      <div class="account-sub">${escapeHtml(subLabel(a))}</div>
       ${expiry ? `<div class="account-sub ${expiry.cls}">${escapeHtml(expiry.text)}</div>` : ''}
       ${reset ? `<div class="account-sub ${reset.cls}">⏰ ${escapeHtml(reset.text)}</div>` : ''}
     </div>
     ${i < 9 ? `<div class="account-key">⌃${i + 1}</div>` : ''}`;
   el.addEventListener('click', async () => {
     badges.delete(a.id);
-    hideHoverCard();
     state = await window.shell.activateAccount(a.id);
     renderAll();
   });
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    hideHoverCard();
     showContextMenu(e.clientX, e.clientY, a);
-  });
-  let hoverTimer = null;
-  el.addEventListener('mouseenter', () => {
-    hoverTimer = setTimeout(() => showHoverCard(el, a), 450);
-  });
-  el.addEventListener('mouseleave', () => {
-    clearTimeout(hoverTimer);
-    hideHoverCard();
   });
   el.addEventListener('dragstart', (e) => {
     el.classList.add('dragging');
@@ -252,33 +214,6 @@ function accountEl(a) {
   });
   return el;
 }
-
-function showHoverCard(el, a) {
-  const card = $('hover-card');
-  const lat = (state.latency || {})[a.id];
-  const expiry = expiryLabel(a);
-  const reset = resetLabel(a);
-  const last = (state.lastActive || {})[a.id] || a.lastUsedAt;
-  const rows = [
-    ['节点', a.proxyMode === 'vless' ? (a.nodeSummary || 'VLESS 节点')
-      : (a.proxy && a.proxy.host && a.proxyMode !== 'direct'
-        ? `${a.proxy.type} ${a.proxy.host}:${a.proxy.port}` : '直连')],
-    ['出口 IP', a.exitIp || '未检测（右键可检测）'],
-    ['延迟', lat === undefined || lat === null ? '—' : (lat < 0 ? '超时' : `${Math.round(lat)}ms`)],
-    ['登录到期', expiry ? expiry.text : '—'],
-    ['重置倒计时', reset ? reset.text : '未设置'],
-    ['下载目录', a.downloadDir || state.downloadDir || '系统下载文件夹'],
-    ['最后活跃', last ? new Date(last).toLocaleString('zh-CN', { hour12: false }) : '—'],
-  ];
-  card.innerHTML = `<div class="hover-title">${escapeHtml(a.name)}</div>` +
-    rows.map(([k, v]) =>
-      `<div class="hover-row"><span>${k}</span><b>${escapeHtml(String(v))}</b></div>`).join('');
-  const r = el.getBoundingClientRect();
-  card.classList.remove('hidden');
-  card.style.left = (r.right + 10) + 'px';
-  card.style.top = Math.max(8, Math.min(r.top, window.innerHeight - card.offsetHeight - 12)) + 'px';
-}
-function hideHoverCard() { $('hover-card').classList.add('hidden'); }
 
 function renderAccounts() {
   const list = $('account-list');
@@ -1427,14 +1362,9 @@ window.shell.onAvatar((avatars) => {
   state.avatars = avatars;
   renderAccounts();
 });
-window.shell.onLatency((latency) => {
-  state.latency = latency;
-  renderAccounts();
-});
 window.shell.onExit(({ id, ip }) => {
   const a = accountById(id);
   if (a) a.exitIp = ip;
-  renderAccounts();
 });
 setInterval(renderAccounts, 60 * 1000); // reset countdowns tick
 window.shell.onLoginExpiry((expiry) => {

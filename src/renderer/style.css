@@ -23,8 +23,6 @@
   --danger: #e63946;
   --warn: #e8a100;
   --ok: #1a9e54;
-  --dot-off: #98989f;
-  --dot-glow: none;
   --shadow: rgba(0, 0, 0, 0.18);
   --card-shadow: 0 1px 5px rgba(0, 0, 0, 0.10);
   --dim-rgb: 255, 255, 255;
@@ -55,8 +53,6 @@
   --danger: #fb4d6d;
   --warn: #f5b544;
   --ok: #34d399;
-  --dot-off: #5c5c6e;
-  --dot-glow: 0 0 8px rgba(52, 211, 153, 0.9);
   --shadow: rgba(0, 0, 0, 0.55);
   --card-shadow: 0 2px 12px rgba(0, 0, 0, 0.42);
   --dim-rgb: 0, 0, 0;
@@ -86,8 +82,6 @@
   --danger: #e11d48;
   --warn: #d97706;
   --ok: #16a34a;
-  --dot-off: #cbb49f;
-  --dot-glow: 0 0 7px rgba(22, 163, 74, 0.55);
   --shadow: rgba(160, 90, 40, 0.24);
   --card-shadow: 0 3px 12px rgba(217, 140, 70, 0.20);
   --dim-rgb: 255, 246, 234;
@@ -117,8 +111,6 @@
   --danger: #e30613;
   --warn: #b45309;
   --ok: #15803d;
-  --dot-off: #b5b5b5;
-  --dot-glow: none;
   --shadow: rgba(0, 0, 0, 0.14);
   --card-shadow: none;
   --dim-rgb: 255, 255, 255;
@@ -149,8 +141,6 @@
   --danger: #e11d63;
   --warn: #d97706;
   --ok: #16a34a;
-  --dot-off: #c4b5e0;
-  --dot-glow: 0 0 7px rgba(139, 92, 199, 0.55);
   --shadow: rgba(120, 90, 200, 0.25);
   --card-shadow: 0 3px 14px rgba(150, 115, 220, 0.22);
   --dim-rgb: 248, 244, 255;
@@ -180,8 +170,6 @@
   --danger: #dc2626;
   --warn: #d97706;
   --ok: #16a34a;
-  --dot-off: #e3c0c6;
-  --dot-glow: 0 0 7px rgba(232, 80, 122, 0.50);
   --shadow: rgba(220, 120, 140, 0.25);
   --card-shadow: 0 3px 12px rgba(238, 140, 160, 0.22);
   --dim-rgb: 255, 248, 242;
@@ -211,8 +199,6 @@
   --danger: #dc2626;
   --warn: #b45309;
   --ok: #2f9e44;
-  --dot-off: #bfc9ae;
-  --dot-glow: 0 0 7px rgba(92, 138, 60, 0.50);
   --shadow: rgba(100, 140, 80, 0.22);
   --card-shadow: 0 3px 12px rgba(130, 170, 100, 0.20);
   --dim-rgb: 250, 252, 244;
@@ -242,8 +228,6 @@
   --danger: #dc2626;
   --warn: #b45309;
   --ok: #16a34a;
-  --dot-off: #ddc79a;
-  --dot-glow: 0 0 7px rgba(207, 133, 0, 0.50);
   --shadow: rgba(200, 150, 50, 0.25);
   --card-shadow: 0 3px 12px rgba(225, 175, 70, 0.22);
   --dim-rgb: 255, 250, 235;
@@ -273,8 +257,6 @@
   --danger: #dc2626;
   --warn: #b45309;
   --ok: #4d7c0f;
-  --dot-off: #cdb8a6;
-  --dot-glow: 0 0 7px rgba(138, 90, 54, 0.45);
   --shadow: rgba(130, 90, 60, 0.24);
   --card-shadow: 0 3px 12px rgba(165, 125, 90, 0.20);
   --dim-rgb: 252, 247, 240;
@@ -629,21 +611,10 @@ button { font-family: inherit; cursor: pointer; }
 #modal .batch-host { color: var(--muted); font-size: 11.5px; word-break: break-all; }
 #modal .batch-clash { color: var(--danger); font-size: 11.5px; font-weight: 600; }
 
-/* ---------- v1.3: status/avatar/groups/hover/collapse/font ---------- */
+/* ---------- v1.3: avatar/groups/collapse/font ---------- */
 .avatar-img {
   width: 100%; height: 100%; border-radius: 50%; object-fit: cover;
   display: block;
-}
-.status-dot {
-  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-  margin-right: 6px; vertical-align: 1px;
-}
-.status-dot.online { background: var(--ok); box-shadow: var(--dot-glow); }
-.status-dot.asleep { background: var(--dot-off); }
-.status-dot.replying { background: var(--accent); animation: dot-breathe 1s ease-in-out infinite; }
-@keyframes dot-breathe {
-  0%, 100% { opacity: 0.35; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.2); }
 }
 #side-tools {
   display: flex; gap: 6px; padding: 0 2px 10px;
@@ -668,21 +639,6 @@ button { font-family: inherit; cursor: pointer; }
 }
 .group-head:hover { color: var(--text); }
 .group-count { font-weight: 600; opacity: 0.75; }
-#hover-card {
-  position: fixed; z-index: 65; width: 250px; padding: 12px 14px;
-  background: var(--panel); border: 1px solid var(--border);
-  border-radius: var(--radius-l); box-shadow: 0 16px 44px var(--shadow);
-  pointer-events: none;
-}
-.hover-title { font-size: 13.5px; font-weight: 700; margin-bottom: 8px; }
-.hover-row {
-  display: flex; justify-content: space-between; gap: 12px;
-  font-size: 12px; padding: 3px 0; color: var(--muted);
-}
-.hover-row b {
-  color: var(--text); font-weight: 600; text-align: right;
-  word-break: break-all; min-width: 0;
-}
 #sidebar-resize {
   position: fixed; top: 0; bottom: 0; width: 7px; z-index: 40;
   cursor: col-resize; -webkit-app-region: no-drag;

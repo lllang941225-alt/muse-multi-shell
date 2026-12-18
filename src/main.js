@@ -624,7 +624,6 @@ function activateAccount(id) {
   entry.lastActive = Date.now();
   account.lastUsedAt = Date.now();
   saveAccounts();
-  probeLatency(account);
   badgeSet.delete(id);
   updateTrayIcon();
   send('badge:update', { id, has: false });
@@ -765,7 +764,7 @@ app.on('login', (event, webContents, request, authInfo, callback) => {
 });
 
 
-// ---------- v1.3: avatar sync / latency / insert / screenshot ----------
+// ---------- v1.3: avatar sync / insert / screenshot ----------
 
 const avatarDir = () => path.join(userData(), 'avatars');
 function avatarFile(id) {
@@ -860,36 +859,6 @@ async function captureAvatar(account, entry) {
   saveAccounts();
   send('avatar:update', avatarMeta());
 }
-
-// Node/proxy TCP latency (connect time). Direct accounts: no probe.
-const latencyCache = {}; // id -> ms | -1 timeout
-function probeLatency(account) {
-  let host = null;
-  let port = null;
-  const mode = accountMode(account);
-  if (mode === 'vless') {
-    const parsed = parseVlessLink(account.nodeLink || '');
-    if (parsed.ok) { host = parsed.node.host; port = parsed.node.port; }
-  } else if (mode === 'proxy' && account.proxy) {
-    host = account.proxy.host; port = Number(account.proxy.port);
-  }
-  if (!host || !port) return;
-  const started = Date.now();
-  const sock = net.connect({ host, port });
-  let done = false;
-  const finish = (ms) => {
-    if (done) return;
-    done = true;
-    sock.destroy();
-    latencyCache[account.id] = ms;
-    send('latency:update', { ...latencyCache });
-  };
-  sock.setTimeout(4000);
-  sock.once('connect', () => finish(Date.now() - started));
-  sock.once('timeout', () => finish(-1));
-  sock.once('error', () => finish(-1));
-}
-setInterval(() => { if (!locked) accounts.forEach(probeLatency); }, 5 * 60 * 1000);
 
 // Reset-countdown expiry reminder: once per configured resetAt.
 setInterval(() => {
@@ -1280,7 +1249,6 @@ function publicState() {
     sharedExit: [...sharedExitIds(accounts)],
     loginExpiry,
     avatars: avatarMeta(),
-    latency: { ...latencyCache },
     lastActive: Object.fromEntries(
       [...views.entries()].map(([id, e]) => [id, e.lastActive])),
     update: pendingUpdate
@@ -1842,7 +1810,6 @@ function registerIpc() {
   ipcMain.handle('account:screenshot', (_e, id) => screenshotAccount(id));
   ipcMain.handle('accounts:sleep-all', () => { sleepAllBackground(); return publicState(); });
   ipcMain.handle('accounts:wake-all', () => { wakeAll(); return publicState(); });
-  ipcMain.handle('latency:probe', () => { accounts.forEach(probeLatency); });
 
   ipcMain.handle('update:check', () => checkForUpdate(true));
   ipcMain.handle('update:apply', () => applyPendingUpdate());
