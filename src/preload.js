@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('shell', {
   getAvatarImage: (id) => ipcRenderer.invoke('avatar:get-image', id),
   uploadAvatar: (id) => ipcRenderer.invoke('avatar:upload', id),
   autoAvatar: (id) => ipcRenderer.invoke('avatar:auto', id),
+  resyncAvatar: (id) => ipcRenderer.invoke('avatar:resync', id),
   setGroups: (groups) => ipcRenderer.invoke('groups:set', groups),
   setSnippets: (snippets) => ipcRenderer.invoke('snippets:set', snippets),
   insertSnippet: (id, text) => ipcRenderer.invoke('snippet:insert', id, text),

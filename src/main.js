@@ -56,6 +56,7 @@ let settings = {
   groups: [], // [{id,name,collapsed}]
   snippets: [], // [{id,name,content}] 常用指令库
   screenshotMode: 'file', // file|clipboard
+  avatarCacheVersion: 0, // v1.3.3: <2 = pre-fix avatar cache, cleared once
 };
 const THEME_MODES = ['system', 'light', 'dark'];
 const UI_THEMES = ['macos', 'darkpro', 'cream', 'swiss',
@@ -786,6 +787,11 @@ function avatarMeta() {
   return out;
 }
 
+function clearAvatarCache(account) {
+  const f = avatarFile(account.id);
+  if (f) { try { fs.unlinkSync(f); } catch { /* ignore */ } }
+}
+
 // Read the avatar <img> already shown on the muse.ai page (the
 // account's own Muse virtual-image avatar). Page DOM read only —
 // no protocol, no cookie values. Silent on any failure.
@@ -804,30 +810,55 @@ async function captureAvatar(account, entry) {
   try { url = new URL(wc.getURL()).hostname; } catch { return; }
   if (url !== 'muse.ai' && !url.endsWith('.muse.ai')) return;
   const candidates = await wc.executeJavaScript(`(() => {
+    // v1.3.3: page chrome only (header/nav/aside/navigation/banner or
+    // fixed/sticky edge bars). Conversation area (main/article) is
+    // excluded outright — attachment/file/calendar icons live there.
     const out = [];
-    const seen = new Set();
-    const push = (img, context) => {
-      if (!img || seen.has(img)) return;
-      seen.add(img);
+    const vw = window.innerWidth, vh = window.innerHeight;
+    for (const img of document.querySelectorAll('img')) {
+      if (img.closest('main, [role="main"], article')) continue;
       const r = img.getBoundingClientRect();
-      if (r.width < 1 || r.height < 1) return;
+      if (r.width < 1 || r.height < 1) continue;
       const style = getComputedStyle(img);
-      if (style.visibility === 'hidden' || style.display === 'none') return;
+      if (style.visibility === 'hidden' || style.display === 'none') continue;
+      let context = null;
+      if (img.closest('header, [role="banner"]')) context = 'header';
+      else if (img.closest('nav, [role="navigation"]')) context = 'nav';
+      else if (img.closest('aside')) context = 'sidebar';
+      else {
+        // Fixed/sticky bar hugging a viewport edge counts as chrome.
+        let el = img;
+        for (let i = 0; i < 5 && el; i++, el = el.parentElement) {
+          const pos = getComputedStyle(el).position;
+          if (pos === 'fixed' || pos === 'sticky') {
+            if (r.top < 110 || r.left < 340 || r.right > vw - 40 || r.bottom > vh - 40) {
+              context = 'chrome';
+            }
+            break;
+          }
+        }
+      }
+      if (!context) continue;
+      const rad = parseFloat(style.borderTopLeftRadius) || 0;
+      const radiusRatio = style.borderTopLeftRadius.includes('%')
+        ? rad / 100
+        : rad / Math.max(1, Math.min(r.width, r.height));
+      const parent = img.closest('button, a, [role="button"]');
+      const parentLabel = parent
+        ? (parent.getAttribute('aria-label') || parent.title || parent.textContent || '').trim().slice(0, 80)
+        : '';
       out.push({
         src: img.currentSrc || img.src || '',
         width: Math.round(r.width), height: Math.round(r.height),
         x: Math.round(r.x), y: Math.round(r.y),
+        viewportW: vw, viewportH: vh,
         alt: img.alt || '', className: String(img.className || ''),
-        context,
+        ariaLabel: img.getAttribute('aria-label') || '',
+        parentLabel, radiusRatio, context, inMain: false,
       });
-    };
-    document.querySelectorAll('img[alt*="avatar" i],img[alt*="头像"],img[src*="avatar" i],img[class*="avatar" i]')
-      .forEach((i) => push(i, 'nav'));
-    document.querySelectorAll('nav img, header img, aside img, [role="navigation"] img')
-      .forEach((i) => push(i, 'nav'));
-    document.querySelectorAll('button img, a img').forEach((i) => push(i, 'button'));
-    document.querySelectorAll('img').forEach((i) => push(i, 'page'));
-    return out.slice(0, 80);
+      if (out.length >= 60) break;
+    }
+    return out;
   })()`);
   const best = features.pickAvatarCandidate(candidates);
   if (!best) return;
@@ -843,7 +874,7 @@ async function captureAvatar(account, entry) {
     const res = await ses.fetch(best.src, { signal: AbortSignal.timeout(15000) });
     if (!res.ok) return;
     const type = res.headers.get('content-type') || '';
-    if (!type.startsWith('image/')) return;
+    if (!type.startsWith('image/') || type.includes('svg')) return;
     ext = type.includes('jpeg') ? '.jpg'
       : type.includes('webp') ? '.webp'
       : type.includes('gif') ? '.gif' : '.png';
@@ -1758,15 +1789,22 @@ function registerIpc() {
     return { ok: true, state: publicState() };
   });
 
-  ipcMain.handle('avatar:auto', (_e, id) => {
+  // Re-sync: drop the cached image first (wrong grabs / manual upload
+  // alike), then re-capture under the strict rules. Until a capture
+  // succeeds the sidebar shows the colour-block initial.
+  const resyncAvatar = (id) => {
     const account = accountById(id);
     if (!account) return publicState();
+    clearAvatarCache(account);
     account.avatarMode = 'auto';
     saveAccounts();
+    send('avatar:update', avatarMeta());
     const entry = views.get(id);
     if (entry) { entry.avatarAt = 0; scheduleAvatarCapture(account, entry); }
     return publicState();
-  });
+  };
+  ipcMain.handle('avatar:resync', (_e, id) => resyncAvatar(id));
+  ipcMain.handle('avatar:auto', (_e, id) => resyncAvatar(id));
 
   ipcMain.handle('groups:set', (_e, groups) => {
     settings.groups = features.sanitizeGroups(groups);
@@ -1970,6 +2008,16 @@ app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   accounts = loadJson(accountsFile(), []);
   settings = { ...settings, ...loadJson(settingsFile(), {}) };
+  // v1.3.3: avatars grabbed by the old loose logic may be file/calendar
+  // icons — clear auto caches once and let them re-capture strictly.
+  // Manually uploaded avatars are kept.
+  if ((settings.avatarCacheVersion || 0) < 2) {
+    for (const a of accounts) {
+      if (a.avatarMode !== 'manual') clearAvatarCache(a);
+    }
+    settings.avatarCacheVersion = 2;
+    saveSettings();
+  }
   settings.groups = features.sanitizeGroups(settings.groups);
   settings.snippets = features.sanitizeSnippets(settings.snippets);
   applyTheme(); // before window creation so backgroundColor matches

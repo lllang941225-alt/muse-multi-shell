@@ -117,29 +117,53 @@ function formatLastActive(ts, now) {
   return new Date(ts).toLocaleString('zh-CN', { hour12: false });
 }
 
-// Score avatar <img> candidates collected from the page. Higher wins;
-// <=0 means reject. Candidate: {src,width,height,naturalWidth,naturalHeight,
-// x,y,alt,className,context} where context hints where it was found.
+// Score avatar <img> candidates collected from the page chrome
+// (header/nav/aside/fixed edge bars only — the collector never sends
+// message-list images). v1.3.3: strict. Hard rejects for non-avatar
+// imagery (file/document/calendar/attachment/icon...), and a candidate
+// needs at least TWO independent positive signals to be accepted —
+// better to keep the colour-block initial than grab a wrong image.
+// Candidate: {src,width,height,x,y,viewportW,viewportH,alt,className,
+// ariaLabel,parentLabel,context,inMain,radiusRatio}
+const AVATAR_NEGATIVE = /file|document|calendar|attachment|attach|icon|logo|emoji|sticker|banner|cover|folder|upload|download|markdown|\.md\b|pdf|image-preview|thumbnail|media-card/i;
+const AVATAR_KEYWORD = /avatar|profile|头像|个人资料/i;
+const AVATAR_PARENT = /avatar|profile|account|settings|账号|账户|个人|设置|菜单|menu/i;
+
 function scoreAvatarCandidate(c) {
   if (!c || typeof c.src !== 'string') return -1;
   const src = c.src.trim();
-  if (!src || src.startsWith('data:image/svg')) return -1;
-  if (!/^https?:\/\//i.test(src) && !src.startsWith('data:image/')) return -1;
+  if (!src) return -1;
+  // Bitmap only: no SVG icons, no exotic schemes.
+  if (/^data:image\/svg/i.test(src) || /\.svg(\?|#|$)/i.test(src)) return -1;
+  if (!/^https?:\/\//i.test(src) && !/^data:image\/(png|jpe?g|webp|gif);/i.test(src)) return -1;
+  // Zone gate: page chrome only, never the conversation area.
+  if (c.inMain) return -1;
+  if (!['nav', 'header', 'sidebar', 'chrome'].includes(c.context)) return -1;
   const w = c.width || 0;
   const h = c.height || 0;
-  if (w < 18 || h < 18 || w > 160 || h > 160) return -1;
+  if (w < 20 || h < 20 || w > 96 || h > 96) return -1;
   const ratio = w / h;
-  if (ratio < 0.6 || ratio > 1.7) return -1;
-  let score = 10;
-  const hay = `${c.alt || ''} ${c.className || ''} ${src}`.toLowerCase();
-  if (/avatar|profile|user|account|头像/.test(hay)) score += 40;
-  if (c.context === 'nav' || c.context === 'header' || c.context === 'sidebar') score += 25;
-  if (c.context === 'button') score += 10;
-  // Avatars usually sit near the top or left edge of the app shell.
-  if ((c.y || 0) < 120) score += 10;
-  if ((c.x || 0) < 320) score += 5;
-  if (Math.abs(ratio - 1) < 0.15) score += 10;
-  if (w >= 24 && w <= 72) score += 10;
+  if (ratio < 0.8 || ratio > 1.25) return -1;
+  const hay = `${c.alt || ''} ${c.className || ''} ${c.ariaLabel || ''} ${src}`;
+  if (AVATAR_NEGATIVE.test(hay)) return -1;
+
+  let score = 20; // chrome zone (gate, weak signal)
+  let signals = 1;
+  if (AVATAR_KEYWORD.test(hay)) { score += 40; signals += 1; }
+  if ((c.radiusRatio || 0) >= 0.4) { score += 30; signals += 1; } // circular crop
+  const vw = c.viewportW || 0;
+  const vh = c.viewportH || 0;
+  const x = c.x || 0;
+  const y = c.y || 0;
+  const corner =
+    (y < 100 && vw && x > vw - 260) ||          // top-right account area
+    (x < 340 && vh && y > vh - 180) ||          // bottom-left sidebar account
+    (y < 100 && x < 340);                        // top-left of sidebar/header
+  if (corner) { score += 25; signals += 1; }
+  if (AVATAR_PARENT.test(String(c.parentLabel || ''))) { score += 30; signals += 1; }
+  if (w >= 24 && w <= 64) score += 10;
+  if (Math.abs(ratio - 1) < 0.1) score += 5;
+  if (signals < 2 || score < 50) return -1;
   return score;
 }
 

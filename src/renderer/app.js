@@ -358,11 +358,19 @@ function showContextMenu(x, y, account) {
       if (res.ok) { state = res.state; renderAccounts(); showToast('头像已更新'); }
       else if (!res.canceled) showToast(res.error || '上传失败', true);
     }],
-    ['恢复头像自动同步', async () => {
-      state = await window.shell.autoAvatar(account.id);
-      renderAccounts();
-      showToast('已恢复自动同步，页面加载后抓取头像');
-    }],
+    // Manual upload -> offer back to auto; auto -> re-sync (clears the
+    // cached image and re-captures, for wrong grabs).
+    ...(account.avatarMode === 'manual'
+      ? [['恢复头像自动同步', async () => {
+          state = await window.shell.resyncAvatar(account.id);
+          renderAccounts();
+          showToast('已恢复自动同步，正在重新抓取头像');
+        }]]
+      : [['重新同步头像', async () => {
+          state = await window.shell.resyncAvatar(account.id);
+          renderAccounts();
+          showToast('已清掉旧头像，正在重新同步');
+        }]]),
     ['清除登录态重新登录', () => openClearLoginModal(account)],
     ['删除账号（清登录态）', () => openDeleteModal(account), 'danger'],
   ];
