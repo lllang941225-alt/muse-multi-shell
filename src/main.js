@@ -14,6 +14,7 @@ const { newAccount, proxyRules, reorder, accountMode } = require('./lib/accounts
 const { parseVlessLink, buildXrayConfig } = require('./lib/vless');
 const { sharedExitIds, parseBatchImport } = require('./lib/conflicts');
 const updateLib = require('./lib/update');
+const features = require('./lib/features');
 
 const HOME_URL = 'https://muse.ai';
 // Login flows may open a popup on an identity provider. Those must stay
@@ -48,6 +49,12 @@ let settings = {
   notifySound: false, // notification sound (default silent)
   updateCheck: true, // auto-check GitHub Releases on startup
   updateRepo: updateLib.UPDATE_REPO, // "owner/repo" update source
+  sidebarWidth: 232, sidebarCollapsed: false, // v1.3
+  uiFontSize: 'medium', // small|medium|large
+  sortMode: 'manual', // manual|recent|name
+  groups: [], // [{id,name,collapsed}]
+  snippets: [], // [{id,name,content}] 常用指令库
+  screenshotMode: 'file', // file|clipboard
 };
 const THEME_MODES = ['system', 'light', 'dark'];
 const BG_PRESETS = ['default', 'ocean', 'sunset', 'forest', 'night', 'white', 'black', 'custom'];
@@ -325,6 +332,17 @@ function attachShortcuts(webContents, accountId) {
       if (target) { event.preventDefault(); setZoom(target, 1); }
       return;
     }
+    if (key === 'b') {
+      event.preventDefault();
+      showMainWindow();
+      send('sidebar:toggle', {});
+      return;
+    }
+    if (key === 's' && input.shift) {
+      event.preventDefault();
+      if (target) screenshotAccount(target.id);
+      return;
+    }
     if (key === 'f') {
       event.preventDefault();
       showMainWindow();
@@ -351,7 +369,9 @@ function uniquePath(dir, filename) {
 }
 
 const configuredSessions = new WeakSet();
-function configureSession(ses) {
+const sessionAccount = new WeakMap(); // session -> accountId
+function configureSession(ses, accountId) {
+  if (accountId) sessionAccount.set(ses, accountId);
   if (configuredSessions.has(ses)) return;
   configuredSessions.add(ses);
   // Voice input / notifications / clipboard from muse.ai itself.
@@ -365,7 +385,8 @@ function configureSession(ses) {
   // (default, v1.0.1 behavior) or drop straight into the chosen
   // folder with auto-numbering instead of overwriting.
   ses.on('will-download', (_event, item) => {
-    const dir = settings.downloadDir || app.getPath('downloads');
+    const owner = accountById(sessionAccount.get(ses));
+    const dir = (owner && owner.downloadDir) || settings.downloadDir || app.getPath('downloads');
     if (settings.downloadAsk !== false) {
       item.setSaveDialogOptions({
         defaultPath: path.join(dir, item.getFilename()),
@@ -376,10 +397,22 @@ function configureSession(ses) {
     }
     item.once('done', (_e, state) => {
       if (state === 'completed') {
+        const saved = item.getSavePath();
         send('app:toast', {
           level: 'ok',
-          message: `下载完成：${path.basename(item.getSavePath())}`,
+          message: `下载完成：${path.basename(saved)}`,
         });
+        try {
+          if (Notification.isSupported()) {
+            const n = new Notification({
+              title: '下载完成',
+              body: `${path.basename(saved)}（点击打开所在文件夹）`,
+              icon: path.join(__dirname, 'assets', 'icon.png'),
+            });
+            n.on('click', () => shell.showItemInFolder(saved));
+            n.show();
+          }
+        } catch { /* toast already shown */ }
       } else if (state === 'interrupted') {
         send('app:toast', {
           level: 'error',
@@ -395,9 +428,9 @@ function createView(account) {
   const view = new WebContentsView({
     webPreferences: { session: ses, sandbox: true, contextIsolation: true },
   });
-  const entry = { view, lastActive: Date.now(), popped: null, retries4xx: 0 };
+  const entry = { view, lastActive: Date.now(), popped: null, retries4xx: 0, crashTimes: [], avatarAt: 0 };
   views.set(account.id, entry);
-  configureSession(ses);
+  configureSession(ses, account.id);
   // Set UA on the webContents itself before any navigation: session-level
   // setUserAgent alone can miss the first load, and muse.ai's front door
   // answers Electron's default UA with a 4xx page.
@@ -421,8 +454,29 @@ function createView(account) {
         }
       } else {
         entry.retries4xx = 0;
+        scheduleAvatarCapture(account, entry);
       }
     } catch { /* page not ready / navigated away */ }
+  });
+
+  // Crash auto-recovery: reload a few times, then stop and point at
+  // the clear-cache remedy instead of looping forever.
+  view.webContents.on('render-process-gone', (_e, details) => {
+    if (details.reason === 'clean-exit') return;
+    const now = Date.now();
+    entry.crashTimes = entry.crashTimes.filter((t) => now - t < 5 * 60 * 1000);
+    entry.crashTimes.push(now);
+    if (entry.crashTimes.length <= 3) {
+      send('app:toast', { level: 'error', message: `「${account.name}」页面崩溃，正在自动恢复…` });
+      setTimeout(() => {
+        if (!view.webContents.isDestroyed()) view.webContents.reload();
+      }, 1200);
+    } else {
+      send('app:toast', {
+        level: 'error',
+        message: `「${account.name}」页面反复崩溃，已停止自动恢复。右键账号试试「清缓存并重新加载」。`,
+      });
+    }
   });
 
   view.webContents.setWindowOpenHandler(({ url }) => {
@@ -554,6 +608,9 @@ function activateAccount(id) {
   saveSettings();
   const entry = ensureView(account);
   entry.lastActive = Date.now();
+  account.lastUsedAt = Date.now();
+  saveAccounts();
+  probeLatency(account);
   badgeSet.delete(id);
   updateTrayIcon();
   send('badge:update', { id, has: false });
@@ -693,6 +750,269 @@ app.on('login', (event, webContents, request, authInfo, callback) => {
   }
 });
 
+
+// ---------- v1.3: avatar sync / latency / insert / screenshot ----------
+
+const avatarDir = () => path.join(userData(), 'avatars');
+function avatarFile(id) {
+  for (const ext of ['.png', '.jpg', '.jpeg', '.webp', '.gif']) {
+    const f = path.join(avatarDir(), id + ext);
+    if (fs.existsSync(f)) return f;
+  }
+  return null;
+}
+function avatarMeta() {
+  const out = {};
+  for (const a of accounts) {
+    const f = avatarFile(a.id);
+    if (f) {
+      try { out[a.id] = { stamp: Math.round(fs.statSync(f).mtimeMs), manual: a.avatarMode === 'manual' }; }
+      catch { /* ignore */ }
+    }
+  }
+  return out;
+}
+
+// Read the avatar <img> already shown on the muse.ai page (the
+// account's own Muse virtual-image avatar). Page DOM read only —
+// no protocol, no cookie values. Silent on any failure.
+function scheduleAvatarCapture(account, entry) {
+  if (account.avatarMode === 'manual') return;
+  const now = Date.now();
+  if (now - (entry.avatarAt || 0) < 60 * 1000) return;
+  entry.avatarAt = now;
+  setTimeout(() => captureAvatar(account, entry).catch(() => {}), 2500);
+}
+
+async function captureAvatar(account, entry) {
+  const wc = entry.view.webContents;
+  if (wc.isDestroyed()) return;
+  let url = '';
+  try { url = new URL(wc.getURL()).hostname; } catch { return; }
+  if (url !== 'muse.ai' && !url.endsWith('.muse.ai')) return;
+  const candidates = await wc.executeJavaScript(`(() => {
+    const out = [];
+    const seen = new Set();
+    const push = (img, context) => {
+      if (!img || seen.has(img)) return;
+      seen.add(img);
+      const r = img.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) return;
+      const style = getComputedStyle(img);
+      if (style.visibility === 'hidden' || style.display === 'none') return;
+      out.push({
+        src: img.currentSrc || img.src || '',
+        width: Math.round(r.width), height: Math.round(r.height),
+        x: Math.round(r.x), y: Math.round(r.y),
+        alt: img.alt || '', className: String(img.className || ''),
+        context,
+      });
+    };
+    document.querySelectorAll('img[alt*="avatar" i],img[alt*="头像"],img[src*="avatar" i],img[class*="avatar" i]')
+      .forEach((i) => push(i, 'nav'));
+    document.querySelectorAll('nav img, header img, aside img, [role="navigation"] img')
+      .forEach((i) => push(i, 'nav'));
+    document.querySelectorAll('button img, a img').forEach((i) => push(i, 'button'));
+    document.querySelectorAll('img').forEach((i) => push(i, 'page'));
+    return out.slice(0, 80);
+  })()`);
+  const best = features.pickAvatarCandidate(candidates);
+  if (!best) return;
+  let buf = null;
+  let ext = '.png';
+  if (best.src.startsWith('data:image/')) {
+    const m = best.src.match(/^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/);
+    if (!m) return;
+    ext = m[1] === 'jpeg' ? '.jpg' : '.' + m[1];
+    buf = Buffer.from(m[2], 'base64');
+  } else {
+    const ses = session.fromPartition(partitionOf(account.id));
+    const res = await ses.fetch(best.src, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return;
+    const type = res.headers.get('content-type') || '';
+    if (!type.startsWith('image/')) return;
+    ext = type.includes('jpeg') ? '.jpg'
+      : type.includes('webp') ? '.webp'
+      : type.includes('gif') ? '.gif' : '.png';
+    buf = Buffer.from(await res.arrayBuffer());
+  }
+  if (!buf || buf.length < 100 || buf.length > 2 * 1024 * 1024) return;
+  fs.mkdirSync(avatarDir(), { recursive: true });
+  const old = avatarFile(account.id);
+  const dest = path.join(avatarDir(), account.id + ext);
+  fs.writeFileSync(dest, buf);
+  if (old && old !== dest) { try { fs.unlinkSync(old); } catch { /* ignore */ } }
+  account.avatarMode = 'auto';
+  saveAccounts();
+  send('avatar:update', avatarMeta());
+}
+
+// Node/proxy TCP latency (connect time). Direct accounts: no probe.
+const latencyCache = {}; // id -> ms | -1 timeout
+function probeLatency(account) {
+  let host = null;
+  let port = null;
+  const mode = accountMode(account);
+  if (mode === 'vless') {
+    const parsed = parseVlessLink(account.nodeLink || '');
+    if (parsed.ok) { host = parsed.node.host; port = parsed.node.port; }
+  } else if (mode === 'proxy' && account.proxy) {
+    host = account.proxy.host; port = Number(account.proxy.port);
+  }
+  if (!host || !port) return;
+  const started = Date.now();
+  const sock = net.connect({ host, port });
+  let done = false;
+  const finish = (ms) => {
+    if (done) return;
+    done = true;
+    sock.destroy();
+    latencyCache[account.id] = ms;
+    send('latency:update', { ...latencyCache });
+  };
+  sock.setTimeout(4000);
+  sock.once('connect', () => finish(Date.now() - started));
+  sock.once('timeout', () => finish(-1));
+  sock.once('error', () => finish(-1));
+}
+setInterval(() => { if (!locked) accounts.forEach(probeLatency); }, 5 * 60 * 1000);
+
+// Reset-countdown expiry reminder: once per configured resetAt.
+setInterval(() => {
+  if (locked) return;
+  let changed = false;
+  for (const a of accounts) {
+    if (!a.resetAt || a.resetNotifiedFor === a.resetAt) continue;
+    if (features.resetCountdown(a.resetAt).state === 'due') {
+      a.resetNotifiedFor = a.resetAt;
+      changed = true;
+      send('app:toast', { level: 'ok', message: `「${a.name}」的重置时间已到` });
+      try {
+        if (Notification.isSupported()) {
+          const n = new Notification({
+            title: a.name, body: '重置时间已到',
+            icon: path.join(__dirname, 'assets', 'icon.png'),
+          });
+          n.on('click', () => { showMainWindow(); activateAccount(a.id); });
+          n.show();
+        }
+      } catch { /* toast already shown */ }
+    }
+  }
+  if (changed) saveAccounts();
+}, 60 * 1000);
+
+function sleepAllBackground() {
+  for (const [id, entry] of [...views]) {
+    if (id === activeId || id === splitId || entry.popped) continue;
+    destroyView(id);
+  }
+  send('app:toast', { level: 'ok', message: '后台账号已全部休眠（当前账号保持打开）' });
+}
+function wakeAll() {
+  for (const a of accounts) {
+    ensureView(a);
+    send('view:sleeping', { id: a.id, sleeping: false });
+  }
+  layoutViews();
+  send('app:toast', { level: 'ok', message: '全部账号已唤醒' });
+}
+
+// Fill text into the account page's composer WITHOUT sending.
+// Focus the input via DOM, then paste (clipboard saved/restored).
+// Fallback: leave text on the clipboard for manual paste.
+async function insertIntoAccount(id, text) {
+  const account = accountById(id);
+  if (!account || !text) return { ok: false, error: '账号或内容为空' };
+  const wasSleeping = !views.has(id);
+  const entry = ensureView(account);
+  entry.lastActive = Date.now();
+  send('view:sleeping', { id, sleeping: false });
+  const wc = entry.view.webContents;
+  if (wasSleeping) {
+    await Promise.race([
+      new Promise((r) => wc.once('did-finish-load', r)),
+      new Promise((r) => setTimeout(r, 20000)),
+    ]);
+    await new Promise((r) => setTimeout(r, 1500)); // composer mount
+  }
+  let focused = false;
+  try {
+    focused = await wc.executeJavaScript(`(() => {
+      const els = [...document.querySelectorAll(
+        'textarea, [contenteditable="true"], [contenteditable=""], input[type="text"]')];
+      const visible = els.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 80 && r.height > 18 &&
+          getComputedStyle(el).visibility !== 'hidden';
+      });
+      // Composer is normally the lowest large input on the page.
+      visible.sort((a, b) =>
+        b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+      const el = visible[0];
+      if (!el) return false;
+      el.focus();
+      if (el.setSelectionRange && typeof el.value === 'string') {
+        el.setSelectionRange(el.value.length, el.value.length);
+      } else {
+        const sel = getSelection();
+        sel.selectAllChildren(el);
+        sel.collapseToEnd();
+      }
+      return document.activeElement === el;
+    })()`);
+  } catch { focused = false; }
+  const previousClipboard = clipboard.readText();
+  clipboard.writeText(text);
+  if (!focused) {
+    return { ok: false, copied: true, error: '没找到输入框，内容已复制到剪贴板，请手动粘贴' };
+  }
+  wc.focus();
+  wc.paste();
+  setTimeout(() => {
+    // Restore the user's clipboard if our text is still on it.
+    if (clipboard.readText() === text) clipboard.writeText(previousClipboard);
+  }, 600);
+  return { ok: true };
+}
+
+async function screenshotAccount(id) {
+  const account = accountById(id);
+  const entry = views.get(id);
+  if (!account || !entry) {
+    send('app:toast', { level: 'error', message: '这个账号还没打开，先点开再截图' });
+    return { ok: false };
+  }
+  try {
+    const image = await entry.view.webContents.capturePage();
+    if (settings.screenshotMode === 'clipboard') {
+      clipboard.writeImage(image);
+      send('app:toast', { level: 'ok', message: `已截「${account.name}」页面并复制到剪贴板` });
+      return { ok: true, mode: 'clipboard' };
+    }
+    const dir = account.downloadDir || settings.downloadDir || app.getPath('downloads');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const file = uniquePath(dir, `${account.name}-截图-${stamp}.png`);
+    fs.writeFileSync(file, image.toPNG());
+    send('app:toast', { level: 'ok', message: `截图已保存：${path.basename(file)}` });
+    try {
+      if (Notification.isSupported()) {
+        const n = new Notification({
+          title: '截图已保存', body: path.basename(file),
+          icon: path.join(__dirname, 'assets', 'icon.png'),
+        });
+        n.on('click', () => shell.showItemInFolder(file));
+        n.show();
+      }
+    } catch { /* toast already shown */ }
+    return { ok: true, mode: 'file', file };
+  } catch (err) {
+    send('app:toast', { level: 'error', message: `截图失败：${err.message}` });
+    return { ok: false, error: err.message };
+  }
+}
+
 // ---------- tray / global shortcut ----------
 
 function trayImage(badge) {
@@ -738,6 +1058,9 @@ function rebuildTrayMenu() {
       label: (badgeSet.has(a.id) ? '● ' : '') + a.name,
       click: () => { showMainWindow(); activateAccount(a.id); },
     })),
+    { type: 'separator' },
+    { label: '一键休眠后台账号', click: () => sleepAllBackground() },
+    { label: '一键唤醒全部账号', click: () => wakeAll() },
     { type: 'separator' },
     {
       label: '退出',
@@ -942,6 +1265,10 @@ function publicState() {
     appVersion: app.getVersion(),
     sharedExit: [...sharedExitIds(accounts)],
     loginExpiry,
+    avatars: avatarMeta(),
+    latency: { ...latencyCache },
+    lastActive: Object.fromEntries(
+      [...views.entries()].map(([id, e]) => [id, e.lastActive])),
     update: pendingUpdate
       ? { version: pendingUpdate.version, notes: pendingUpdate.notes }
       : null,
@@ -960,6 +1287,15 @@ function publicState() {
       notifySound: settings.notifySound === true,
       updateCheck: settings.updateCheck !== false,
       updateRepo: settings.updateRepo || updateLib.UPDATE_REPO,
+      sidebarWidth: Math.min(420, Math.max(180, Number(settings.sidebarWidth) || 232)),
+      sidebarCollapsed: !!settings.sidebarCollapsed,
+      uiFontSize: features.FONT_SIZES.includes(settings.uiFontSize)
+        ? settings.uiFontSize : 'medium',
+      sortMode: features.SORT_MODES.includes(settings.sortMode)
+        ? settings.sortMode : 'manual',
+      groups: features.sanitizeGroups(settings.groups),
+      snippets: features.sanitizeSnippets(settings.snippets),
+      screenshotMode: settings.screenshotMode === 'clipboard' ? 'clipboard' : 'file',
     },
     // Stamp lets the renderer know when to (re)fetch the custom image
     // via bg:get-image instead of shipping a data URL in every state.
@@ -1049,6 +1385,32 @@ function registerIpc() {
       const dim = Math.round(Number(value));
       if (!Number.isFinite(dim)) return publicState();
       settings.bgDim = Math.min(80, Math.max(0, dim));
+      saveSettings();
+      return publicState();
+    }
+    if (key === 'sidebarWidth') {
+      const w = Math.round(Number(value));
+      if (Number.isFinite(w)) settings.sidebarWidth = Math.min(420, Math.max(180, w));
+      saveSettings();
+      return publicState();
+    }
+    if (key === 'sidebarCollapsed') {
+      settings.sidebarCollapsed = !!value;
+      saveSettings();
+      return publicState();
+    }
+    if (key === 'uiFontSize') {
+      if (features.FONT_SIZES.includes(value)) settings.uiFontSize = value;
+      saveSettings();
+      return publicState();
+    }
+    if (key === 'sortMode') {
+      if (features.SORT_MODES.includes(value)) settings.sortMode = value;
+      saveSettings();
+      return publicState();
+    }
+    if (key === 'screenshotMode') {
+      settings.screenshotMode = value === 'clipboard' ? 'clipboard' : 'file';
       saveSettings();
       return publicState();
     }
@@ -1161,6 +1523,9 @@ function registerIpc() {
       proxy: updated.proxy || null,
       nodeLink: updated.nodeLink || '',
       nodeSummary: updated.nodeSummary || '',
+      groupId: updated.groupId || null,
+      downloadDir: updated.downloadDir || null,
+      resetAt: updated.resetAt || null,
     };
     saveAccounts();
     if (connChanged) {
@@ -1180,6 +1545,8 @@ function registerIpc() {
     if (splitId === id) splitId = null;
     saveAccounts();
     badgeSet.delete(id);
+    const af = avatarFile(id);
+    if (af) { try { fs.unlinkSync(af); } catch { /* ignore */ } }
     await syncXray();
     rebuildTrayMenu();
     updateTrayIcon();
@@ -1354,6 +1721,106 @@ function registerIpc() {
     return { ok: added > 0, count: added, state: publicState() };
   });
 
+
+  // ---------- v1.3 IPC ----------
+  ipcMain.handle('avatar:get-image', (_e, id) => {
+    const f = avatarFile(id);
+    if (!f) return { ok: false };
+    try {
+      const ext = path.extname(f).toLowerCase();
+      const mime = ext === '.png' ? 'image/png'
+        : ext === '.webp' ? 'image/webp'
+        : ext === '.gif' ? 'image/gif' : 'image/jpeg';
+      return {
+        ok: true,
+        dataUrl: `data:${mime};base64,${fs.readFileSync(f).toString('base64')}`,
+        stamp: Math.round(fs.statSync(f).mtimeMs),
+      };
+    } catch { return { ok: false }; }
+  });
+
+  ipcMain.handle('avatar:upload', async (_e, id) => {
+    const account = accountById(id);
+    if (!account) return { ok: false, error: '账号不存在' };
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: '选择头像图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+    });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+    const src = filePaths[0];
+    const ext = path.extname(src).toLowerCase();
+    if (!['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) {
+      return { ok: false, error: '只支持 png / jpg / webp / gif' };
+    }
+    let size = 0;
+    try { size = fs.statSync(src).size; } catch { /* below */ }
+    if (!size || size > 5 * 1024 * 1024) return { ok: false, error: '图片读不到或超过 5MB' };
+    fs.mkdirSync(avatarDir(), { recursive: true });
+    const old = avatarFile(id);
+    const dest = path.join(avatarDir(), id + ext);
+    fs.copyFileSync(src, dest);
+    if (old && old !== dest) { try { fs.unlinkSync(old); } catch { /* ignore */ } }
+    account.avatarMode = 'manual';
+    saveAccounts();
+    send('avatar:update', avatarMeta());
+    return { ok: true, state: publicState() };
+  });
+
+  ipcMain.handle('avatar:auto', (_e, id) => {
+    const account = accountById(id);
+    if (!account) return publicState();
+    account.avatarMode = 'auto';
+    saveAccounts();
+    const entry = views.get(id);
+    if (entry) { entry.avatarAt = 0; scheduleAvatarCapture(account, entry); }
+    return publicState();
+  });
+
+  ipcMain.handle('groups:set', (_e, groups) => {
+    settings.groups = features.sanitizeGroups(groups);
+    const valid = new Set(settings.groups.map((g) => g.id));
+    for (const a of accounts) if (a.groupId && !valid.has(a.groupId)) a.groupId = null;
+    saveSettings();
+    saveAccounts();
+    return publicState();
+  });
+
+  ipcMain.handle('snippets:set', (_e, snippets) => {
+    settings.snippets = features.sanitizeSnippets(snippets);
+    saveSettings();
+    return publicState();
+  });
+
+  ipcMain.handle('snippet:insert', (_e, id, text) => insertIntoAccount(id, String(text || '')));
+
+  ipcMain.handle('broadcast:fill', async (_e, ids, text) => {
+    const results = [];
+    for (const id of Array.isArray(ids) ? ids : []) {
+      const account = accountById(id);
+      if (!account) continue;
+      const res = await insertIntoAccount(id, String(text || ''));
+      results.push({ id, name: account.name, ok: res.ok, error: res.error || null });
+    }
+    return { ok: results.some((r) => r.ok), results };
+  });
+
+  ipcMain.handle('account:choose-download-dir', async (_e, id) => {
+    const account = accountById(id);
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: '选择这个账号的下载文件夹',
+      properties: ['openDirectory', 'createDirectory'],
+      defaultPath: (account && account.downloadDir) || settings.downloadDir || app.getPath('downloads'),
+    });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+    return { ok: true, dir: filePaths[0] };
+  });
+
+  ipcMain.handle('account:screenshot', (_e, id) => screenshotAccount(id));
+  ipcMain.handle('accounts:sleep-all', () => { sleepAllBackground(); return publicState(); });
+  ipcMain.handle('accounts:wake-all', () => { wakeAll(); return publicState(); });
+  ipcMain.handle('latency:probe', () => { accounts.forEach(probeLatency); });
+
   ipcMain.handle('update:check', () => checkForUpdate(true));
   ipcMain.handle('update:apply', () => applyPendingUpdate());
 
@@ -1378,6 +1845,10 @@ function registerIpc() {
         if (parsed && parsed.ok) expected = parsed.node.host;
       }
       const match = expected ? data.query === expected : null;
+      account.exitIp = data.query;
+      account.exitCheckedAt = Date.now();
+      saveAccounts();
+      send('exit:update', { id, ip: data.query });
       const lines = [
         `账号：${account.name}`,
         `出口 IP：${data.query}`,
@@ -1509,6 +1980,8 @@ app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   accounts = loadJson(accountsFile(), []);
   settings = { ...settings, ...loadJson(settingsFile(), {}) };
+  settings.groups = features.sanitizeGroups(settings.groups);
+  settings.snippets = features.sanitizeSnippets(settings.snippets);
   applyTheme(); // before window creation so backgroundColor matches
   locked = !!settings.password;
   activeId =

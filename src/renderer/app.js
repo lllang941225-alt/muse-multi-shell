@@ -9,6 +9,8 @@ const badges = new Set();
 const sleeping = new Set();
 const popped = new Set();
 let overlayOpen = false;
+let searchQuery = '';
+const avatarCache = {}; // id -> {stamp, dataUrl}
 
 const $ = (id) => document.getElementById(id);
 const accountById = (id) => state.accounts.find((a) => a.id === id) || null;
@@ -23,6 +25,21 @@ let bgImageCache = { stamp: null, dataUrl: null };
 
 function applyAppearance() {
   const s = state.settings || {};
+  document.documentElement.dataset.font = s.uiFontSize || 'medium';
+  const sidebar = $('sidebar');
+  if (sidebar) {
+    const collapsed = !!s.sidebarCollapsed;
+    sidebar.classList.toggle('collapsed', collapsed);
+    const w = collapsed ? 68 : (s.sidebarWidth || 232);
+    sidebar.style.width = w + 'px';
+    sidebar.style.flexBasis = w + 'px';
+    const handle = $('sidebar-resize');
+    if (handle) handle.style.left = (w - 3) + 'px';
+    const sortSel = $('account-sort');
+    if (sortSel && sortSel.value !== (s.sortMode || 'manual')) {
+      sortSel.value = s.sortMode || 'manual';
+    }
+  }
   const root = document.documentElement;
   if (s.theme === 'light' || s.theme === 'dark') root.dataset.theme = s.theme;
   else delete root.dataset.theme; // follow system
@@ -107,58 +124,185 @@ function subLabel(a) {
   } else if (a.proxy && a.proxy.host && a.proxyMode !== 'direct') {
     parts.push(`代理 ${a.proxy.host}:${a.proxy.port}`);
   }
+  const lat = (state.latency || {})[a.id];
+  if (lat !== undefined && lat !== null) {
+    parts.push(lat < 0 ? '节点超时' : `${Math.round(lat)}ms`);
+  }
+  if (a.exitIp) parts.push(`出口 ${a.exitIp}`);
   return parts.join(' · ') || 'muse.ai';
 }
+
+function resetLabel(a) {
+  if (!a.resetAt) return null;
+  const ms = Date.parse(a.resetAt) - Date.now();
+  if (!Number.isFinite(ms)) return null;
+  if (ms <= 0) return { text: '重置时间已到', cls: 'expiry-bad' };
+  const mins = Math.ceil(ms / 60000);
+  let text;
+  if (mins < 60) text = `重置还有 ${mins} 分钟`;
+  else if (mins < 1440) text = `重置还有 ${Math.floor(mins / 60)} 小时${mins % 60 ? ' ' + (mins % 60) + ' 分' : ''}`;
+  else text = `重置还有 ${Math.floor(mins / 1440)} 天${Math.floor((mins % 1440) / 60) ? ' ' + Math.floor((mins % 1440) / 60) + ' 小时' : ''}`;
+  return { text, cls: mins < 60 ? 'expiry-warn' : '' };
+}
+
+function avatarHtml(a) {
+  const meta = (state.avatars || {})[a.id];
+  const cached = avatarCache[a.id];
+  if (meta && (!cached || cached.stamp !== meta.stamp)) {
+    avatarCache[a.id] = { stamp: meta.stamp, dataUrl: cached ? cached.dataUrl : null };
+    window.shell.getAvatarImage(a.id).then((res) => {
+      if (res && res.ok) {
+        avatarCache[a.id] = { stamp: res.stamp, dataUrl: res.dataUrl };
+        renderAccounts();
+      }
+    }).catch(() => {});
+  }
+  const img = meta && avatarCache[a.id] && avatarCache[a.id].dataUrl
+    ? `<img class="avatar-img" src="${avatarCache[a.id].dataUrl}" alt="">` : '';
+  return `<div class="avatar" style="background:${a.color}">${img || escapeHtml(a.name.slice(0, 1))}
+    ${badges.has(a.id) ? '<span class="badge"></span>' : ''}</div>`;
+}
+
+function statusDot(a) {
+  if (badges.has(a.id)) return '<span class="status-dot replying" title="有新回复"></span>';
+  const awake = !sleeping.has(a.id) || a.id === state.activeId || a.id === state.splitId || popped.has(a.id);
+  return awake
+    ? '<span class="status-dot online" title="在线"></span>'
+    : '<span class="status-dot asleep" title="已休眠"></span>';
+}
+
+function visibleAccounts() {
+  let list = state.accounts.slice();
+  const q = searchQuery.trim().toLowerCase();
+  if (q) list = list.filter((a) => a.name.toLowerCase().includes(q));
+  const mode = (state.settings || {}).sortMode || 'manual';
+  if (mode === 'recent') list.sort((x, y) => (y.lastUsedAt || 0) - (x.lastUsedAt || 0));
+  else if (mode === 'name') list.sort((x, y) => x.name.localeCompare(y.name, 'zh-Hans-CN'));
+  return list;
+}
+
+function accountEl(a) {
+  const i = state.accounts.indexOf(a);
+  const mode = (state.settings || {}).sortMode || 'manual';
+  const el = document.createElement('div');
+  el.className = 'account'
+    + (a.id === state.activeId ? ' active' : '')
+    + (sleeping.has(a.id) && a.id !== state.activeId ? ' sleeping' : '')
+    + (badges.has(a.id) ? ' flash' : '');
+  el.draggable = mode === 'manual' && !searchQuery;
+  el.dataset.index = i;
+  el.title = a.name;
+  const shared = (state.sharedExit || []).includes(a.id);
+  const expiry = expiryLabel(a);
+  const reset = resetLabel(a);
+  el.innerHTML = `
+    ${avatarHtml(a)}
+    <div class="account-meta">
+      <div class="account-name">${statusDot(a)}${escapeHtml(a.name)}${shared
+        ? '<span class="warn-dot" title="与另一个账号共用同一出口，可能串 IP / 连坐">⚠</span>' : ''}</div>
+      <div class="account-sub">${escapeHtml(subLabel(a))}</div>
+      ${expiry ? `<div class="account-sub ${expiry.cls}">${escapeHtml(expiry.text)}</div>` : ''}
+      ${reset ? `<div class="account-sub ${reset.cls}">⏰ ${escapeHtml(reset.text)}</div>` : ''}
+    </div>
+    ${i < 9 ? `<div class="account-key">⌃${i + 1}</div>` : ''}`;
+  el.addEventListener('click', async () => {
+    badges.delete(a.id);
+    hideHoverCard();
+    state = await window.shell.activateAccount(a.id);
+    renderAll();
+  });
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    hideHoverCard();
+    showContextMenu(e.clientX, e.clientY, a);
+  });
+  let hoverTimer = null;
+  el.addEventListener('mouseenter', () => {
+    hoverTimer = setTimeout(() => showHoverCard(el, a), 450);
+  });
+  el.addEventListener('mouseleave', () => {
+    clearTimeout(hoverTimer);
+    hideHoverCard();
+  });
+  el.addEventListener('dragstart', (e) => {
+    el.classList.add('dragging');
+    e.dataTransfer.setData('text/plain', String(i));
+  });
+  el.addEventListener('dragend', () => el.classList.remove('dragging'));
+  el.addEventListener('dragover', (e) => e.preventDefault());
+  el.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
+    if (!Number.isNaN(from) && from !== i) {
+      state = await window.shell.reorderAccount(from, i);
+      renderAll();
+    }
+  });
+  return el;
+}
+
+function showHoverCard(el, a) {
+  const card = $('hover-card');
+  const lat = (state.latency || {})[a.id];
+  const expiry = expiryLabel(a);
+  const reset = resetLabel(a);
+  const last = (state.lastActive || {})[a.id] || a.lastUsedAt;
+  const rows = [
+    ['节点', a.proxyMode === 'vless' ? (a.nodeSummary || 'VLESS 节点')
+      : (a.proxy && a.proxy.host && a.proxyMode !== 'direct'
+        ? `${a.proxy.type} ${a.proxy.host}:${a.proxy.port}` : '直连')],
+    ['出口 IP', a.exitIp || '未检测（右键可检测）'],
+    ['延迟', lat === undefined || lat === null ? '—' : (lat < 0 ? '超时' : `${Math.round(lat)}ms`)],
+    ['登录到期', expiry ? expiry.text : '—'],
+    ['重置倒计时', reset ? reset.text : '未设置'],
+    ['下载目录', a.downloadDir || state.downloadDir || '系统下载文件夹'],
+    ['最后活跃', last ? new Date(last).toLocaleString('zh-CN', { hour12: false }) : '—'],
+  ];
+  card.innerHTML = `<div class="hover-title">${escapeHtml(a.name)}</div>` +
+    rows.map(([k, v]) =>
+      `<div class="hover-row"><span>${k}</span><b>${escapeHtml(String(v))}</b></div>`).join('');
+  const r = el.getBoundingClientRect();
+  card.classList.remove('hidden');
+  card.style.left = (r.right + 10) + 'px';
+  card.style.top = Math.max(8, Math.min(r.top, window.innerHeight - card.offsetHeight - 12)) + 'px';
+}
+function hideHoverCard() { $('hover-card').classList.add('hidden'); }
 
 function renderAccounts() {
   const list = $('account-list');
   list.innerHTML = '';
-  state.accounts.forEach((a, i) => {
-    const el = document.createElement('div');
-    el.className = 'account'
-      + (a.id === state.activeId ? ' active' : '')
-      + (sleeping.has(a.id) && a.id !== state.activeId ? ' sleeping' : '')
-      + (badges.has(a.id) ? ' flash' : '');
-    el.draggable = true;
-    el.dataset.index = i;
-    const shared = (state.sharedExit || []).includes(a.id);
-    const expiry = expiryLabel(a);
-    el.innerHTML = `
-      <div class="avatar" style="background:${a.color}">${escapeHtml(a.name.slice(0, 1))}
-        ${badges.has(a.id) ? '<span class="badge"></span>' : ''}
-      </div>
-      <div class="account-meta">
-        <div class="account-name">${escapeHtml(a.name)}${shared
-          ? '<span class="warn-dot" title="与另一个账号共用同一出口，可能串 IP / 连坐">⚠</span>' : ''}</div>
-        <div class="account-sub">${escapeHtml(subLabel(a))}</div>
-        ${expiry ? `<div class="account-sub ${expiry.cls}">${escapeHtml(expiry.text)}</div>` : ''}
-      </div>
-      ${i < 9 ? `<div class="account-key">⌃${i + 1}</div>` : ''}`;
-    el.addEventListener('click', async () => {
-      badges.delete(a.id);
-      state = await window.shell.activateAccount(a.id);
-      renderAll();
+  const visible = visibleAccounts();
+  const groups = (state.settings || {}).groups || [];
+  const valid = new Set(groups.map((g) => g.id));
+  const ungrouped = visible.filter((a) => !a.groupId || !valid.has(a.groupId));
+  ungrouped.forEach((a) => list.appendChild(accountEl(a)));
+  for (const g of groups) {
+    const members = visible.filter((a) => a.groupId === g.id);
+    if (!members.length && searchQuery) continue;
+    const head = document.createElement('div');
+    head.className = 'group-head';
+    head.innerHTML = `<span>${g.collapsed ? '▸' : '▾'} ${escapeHtml(g.name)}</span>
+      <span class="group-count">${members.length}</span>`;
+    head.title = '点击折叠/展开，右键管理分组';
+    head.addEventListener('click', async () => {
+      const next = groups.map((x) => x.id === g.id ? { ...x, collapsed: !x.collapsed } : x);
+      state = await window.shell.setGroups(next);
+      renderAccounts();
     });
-    el.addEventListener('contextmenu', (e) => {
+    head.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      showContextMenu(e.clientX, e.clientY, a);
+      openGroupsModal();
     });
-    el.addEventListener('dragstart', (e) => {
-      el.classList.add('dragging');
-      e.dataTransfer.setData('text/plain', String(i));
-    });
-    el.addEventListener('dragend', () => el.classList.remove('dragging'));
-    el.addEventListener('dragover', (e) => e.preventDefault());
-    el.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
-      if (!Number.isNaN(from) && from !== i) {
-        state = await window.shell.reorderAccount(from, i);
-        renderAll();
-      }
-    });
-    list.appendChild(el);
-  });
+    list.appendChild(head);
+    if (!g.collapsed) members.forEach((a) => list.appendChild(accountEl(a)));
+  }
+  if (!visible.length) {
+    const empty = document.createElement('div');
+    empty.className = 'account-sub';
+    empty.style.padding = '10px';
+    empty.textContent = searchQuery ? '没有匹配的账号' : '';
+    list.appendChild(empty);
+  }
 }
 
 function placeholderFor(id) {
@@ -260,6 +404,17 @@ function showContextMenu(x, y, account) {
     ['清缓存并重新加载（保留登录）', async () => {
       await window.shell.clearCache(account.id);
       showToast('缓存已清，页面重新加载中（登录态保留）');
+    }],
+    ['截这个账号的页面', () => window.shell.screenshot(account.id)],
+    ['上传头像图片（覆盖自动同步）', async () => {
+      const res = await window.shell.uploadAvatar(account.id);
+      if (res.ok) { state = res.state; renderAccounts(); showToast('头像已更新'); }
+      else if (!res.canceled) showToast(res.error || '上传失败', true);
+    }],
+    ['恢复头像自动同步', async () => {
+      state = await window.shell.autoAvatar(account.id);
+      renderAccounts();
+      showToast('已恢复自动同步，页面加载后抓取头像');
     }],
     ['清除登录态重新登录', () => openClearLoginModal(account)],
     ['删除账号（清登录态）', () => openDeleteModal(account), 'danger'],
@@ -363,6 +518,21 @@ function openAccountModal(account) {
       <div class="note" id="f-node-summary"></div>
     </div>
 
+    <h3>分组与下载</h3>
+    <label>所属分组</label>
+    <select id="f-group">
+      <option value="">（无分组）</option>
+      ${((state.settings || {}).groups || []).map((g) =>
+        `<option value="${g.id}" ${a.groupId === g.id ? 'selected' : ''}>${escapeHtml(g.name)}</option>`).join('')}
+    </select>
+    <label>这个账号的下载文件夹（留空用全局设置）</label>
+    <div class="row" style="align-items:center">
+      <div style="flex:3"><input id="f-dldir" readonly value="${escapeHtml(a.downloadDir || '')}" placeholder="使用全局下载文件夹"></div>
+      <div><button class="ghost-btn" id="f-dlchoose" style="width:100%">选择</button></div>
+      <div><button class="ghost-btn" id="f-dlclear" style="width:100%">清除</button></div>
+    </div>
+    <label>手动重置时间（额度重置提醒，留空不提醒）</label>
+    <input id="f-reset" type="datetime-local" value="${a.resetAt ? escapeHtml(String(a.resetAt).slice(0, 16)) : ''}">
     <div class="error" id="f-error"></div>
     <div class="modal-actions">
       <div class="spacer"></div>
@@ -419,6 +589,11 @@ function openAccountModal(account) {
     parseTimer = setTimeout(checkNode, 250);
   });
 
+  $('f-dlchoose').addEventListener('click', async () => {
+    const res = await window.shell.chooseAccountDownloadDir(a.id || '');
+    if (res.ok) $('f-dldir').value = res.dir;
+  });
+  $('f-dlclear').addEventListener('click', () => { $('f-dldir').value = ''; });
   $('f-cancel').addEventListener('click', closeModal);
   $('f-save').addEventListener('click', async () => {
     const name = $('f-name').value.trim() || '新账号';
@@ -466,6 +641,9 @@ function openAccountModal(account) {
       proxyMode: mode,
       nodeLink: $('f-node').value.trim(),
       nodeSummary: vlessSummary,
+      groupId: $('f-group').value || null,
+      downloadDir: $('f-dldir').value.trim() || null,
+      resetAt: $('f-reset').value ? new Date($('f-reset').value).toISOString() : null,
     };
     if (isNew) {
       state = await window.shell.addAccount(name);
@@ -616,6 +794,20 @@ function openSettingsModal() {
     <label>背景遮罩强度 <span id="s-bgdim-val">${s.bgDim || 0}%</span></label>
     <input type="range" id="s-bgdim" min="0" max="80" step="1" value="${s.bgDim || 0}">
     <div class="note">在背景上叠一层与主题同色系的半透明遮罩，图片太花时拉高一点文字更清楚。</div>
+    <label>壳界面字号</label>
+    <div class="segmented" id="s-font">
+      ${[['small', '小'], ['medium', '中'], ['large', '大']].map(([v, label]) =>
+        `<button data-font-size="${v}" class="${(s.uiFontSize || 'medium') === v ? 'on' : ''}">${label}</button>`).join('')}
+    </div>
+    <label>页面截图保存方式</label>
+    <select id="s-shot">
+      <option value="file" ${s.screenshotMode !== 'clipboard' ? 'selected' : ''}>存成图片文件到下载目录</option>
+      <option value="clipboard" ${s.screenshotMode === 'clipboard' ? 'selected' : ''}>复制到剪贴板</option>
+    </select>
+    <div class="modal-actions" style="margin-top:12px">
+      <button class="ghost-btn" id="s-groups">管理账号分组</button>
+      <button class="ghost-btn" id="s-snippets">管理常用指令库</button>
+    </div>
     <h3>通用</h3>
     ${toggle('closeToTray', '关闭窗口时最小化到托盘', '红按钮只是藏到右下角托盘，托盘图标右键「退出」才真退出；关掉此项红按钮直接退出。')}
     ${toggle('globalShortcut', '全局快捷键 Ctrl+Alt+M 显示/隐藏窗口')}
@@ -691,6 +883,19 @@ function openSettingsModal() {
     </div>
     <div class="note" id="s-msg"></div>`);
   $('s-close').addEventListener('click', closeModal);
+  document.querySelectorAll('[data-font-size]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      state = await window.shell.setSetting('uiFontSize', btn.dataset.fontSize);
+      applyAppearance();
+      document.querySelectorAll('[data-font-size]').forEach((b) =>
+        b.classList.toggle('on', b === btn));
+    });
+  });
+  $('s-shot').addEventListener('change', async (e) => {
+    state = await window.shell.setSetting('screenshotMode', e.target.value);
+  });
+  $('s-groups').addEventListener('click', openGroupsModal);
+  $('s-snippets').addEventListener('click', openSnippetsModal);
   document.querySelectorAll('[data-setting]').forEach((box) => {
     box.addEventListener('change', async () => {
       state = await window.shell.setSetting(box.dataset.setting, box.checked);
@@ -842,6 +1047,193 @@ function openSettingsModal() {
   });
 }
 
+
+// ---------- v1.3: groups / snippets / broadcast ----------
+
+function openGroupsModal() {
+  const groups = ((state.settings || {}).groups || []).slice();
+  openModal(`
+    <h2>账号分组</h2>
+    <div class="note">分组后侧边栏按组折叠显示；账号归入分组在右键「编辑账号」里选。
+    删分组不会删账号，组内账号回到无分组。</div>
+    <div id="g-list"></div>
+    <div class="row" style="align-items:center;margin-top:12px">
+      <div style="flex:3"><input id="g-new" placeholder="新分组名称，例如：新闻线"></div>
+      <div><button class="ghost-btn" id="g-add" style="width:100%">＋ 新建分组</button></div>
+    </div>
+    <div class="modal-actions">
+      <div class="spacer"></div>
+      <button class="primary-btn" id="g-close">完成</button>
+    </div>`);
+  const renderList = () => {
+    $('g-list').innerHTML = groups.length ? groups.map((g, i) => `
+      <div class="row" style="align-items:center;margin-top:8px">
+        <div style="flex:3"><input data-g-name="${i}" value="${escapeHtml(g.name)}"></div>
+        <div><button class="ghost-btn" data-g-del="${i}" style="width:100%">删除</button></div>
+      </div>`).join('') : '<div class="note">还没有分组。</div>';
+    document.querySelectorAll('[data-g-name]').forEach((input) => {
+      input.addEventListener('change', async () => {
+        groups[Number(input.dataset.gName)].name = input.value.trim() || '未命名分组';
+        state = await window.shell.setGroups(groups);
+        renderAccounts();
+      });
+    });
+    document.querySelectorAll('[data-g-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        groups.splice(Number(btn.dataset.gDel), 1);
+        state = await window.shell.setGroups(groups);
+        renderList();
+        renderAccounts();
+      });
+    });
+  };
+  renderList();
+  $('g-add').addEventListener('click', async () => {
+    const name = $('g-new').value.trim();
+    if (!name) return;
+    groups.push({
+      id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+      name, collapsed: false,
+    });
+    $('g-new').value = '';
+    state = await window.shell.setGroups(groups);
+    renderList();
+    renderAccounts();
+  });
+  $('g-close').addEventListener('click', closeModal);
+}
+
+function openSnippetsModal() {
+  let snippets = ((state.settings || {}).snippets || []).slice();
+  openModal(`
+    <h2>常用指令库</h2>
+    <div class="note">点「插入」把指令填进当前账号的输入框（只填不发送，
+    你确认后再按回车）。找不到输入框时会复制到剪贴板，手动粘贴即可。</div>
+    <div id="sn-list"></div>
+    <h3>新增 / 编辑</h3>
+    <label>名称</label>
+    <input id="sn-name" placeholder="例如：突发新闻要求">
+    <label>内容</label>
+    <textarea id="sn-content" rows="4" placeholder="指令全文…"></textarea>
+    <div class="error" id="sn-error"></div>
+    <div class="modal-actions">
+      <button class="ghost-btn" id="sn-save">保存指令</button>
+      <div class="spacer"></div>
+      <button class="primary-btn" id="sn-close">完成</button>
+    </div>`);
+  let editingId = null;
+  const renderList = () => {
+    $('sn-list').innerHTML = snippets.length ? snippets.map((sn, i) => `
+      <div class="snippet-row">
+        <div class="snippet-meta">
+          <div class="account-name">${escapeHtml(sn.name)}</div>
+          <div class="account-sub">${escapeHtml(sn.content.slice(0, 60))}${sn.content.length > 60 ? '…' : ''}</div>
+        </div>
+        <button class="ghost-btn" data-sn-insert="${i}">插入</button>
+        <button class="ghost-btn" data-sn-edit="${i}">编辑</button>
+        <button class="ghost-btn" data-sn-del="${i}">删除</button>
+      </div>`).join('') : '<div class="note">还没有指令，在下面新增。</div>';
+    document.querySelectorAll('[data-sn-insert]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sn = snippets[Number(btn.dataset.snInsert)];
+        if (!state.activeId) { $('sn-error').textContent = '先选一个账号'; return; }
+        btn.disabled = true;
+        const res = await window.shell.insertSnippet(state.activeId, sn.content);
+        btn.disabled = false;
+        if (res.ok) {
+          closeModal();
+          showToast('已填入输入框，确认后按回车发送');
+        } else {
+          $('sn-error').textContent = res.error || '插入失败';
+        }
+      });
+    });
+    document.querySelectorAll('[data-sn-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sn = snippets[Number(btn.dataset.snEdit)];
+        editingId = sn.id;
+        $('sn-name').value = sn.name;
+        $('sn-content').value = sn.content;
+        $('sn-name').focus();
+      });
+    });
+    document.querySelectorAll('[data-sn-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        snippets.splice(Number(btn.dataset.snDel), 1);
+        state = await window.shell.setSnippets(snippets);
+        snippets = (state.settings || {}).snippets || [];
+        renderList();
+      });
+    });
+  };
+  renderList();
+  $('sn-save').addEventListener('click', async () => {
+    const name = $('sn-name').value.trim();
+    const content = $('sn-content').value;
+    if (!content.trim()) { $('sn-error').textContent = '内容不能为空'; return; }
+    if (editingId) {
+      const i = snippets.findIndex((x) => x.id === editingId);
+      if (i >= 0) snippets[i] = { id: editingId, name: name || '未命名指令', content };
+      editingId = null;
+    } else {
+      snippets.push({
+        id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+        name: name || '未命名指令', content,
+      });
+    }
+    state = await window.shell.setSnippets(snippets);
+    snippets = (state.settings || {}).snippets || [];
+    $('sn-name').value = '';
+    $('sn-content').value = '';
+    $('sn-error').textContent = '';
+    renderList();
+  });
+  $('sn-close').addEventListener('click', closeModal);
+}
+
+function openBroadcastModal() {
+  openModal(`
+    <h2>半自动广播</h2>
+    <div class="note">把一句话逐个填进所选账号的输入框（<b>不发送</b>），
+    你切过去逐个确认按回车。休眠账号会自动唤醒填入。</div>
+    <label>广播内容</label>
+    <textarea id="bc-text" rows="3" placeholder="要发给多个账号的话…"></textarea>
+    <label>填入哪些账号</label>
+    <div id="bc-list">
+      ${state.accounts.map((a) => `
+        <label class="check-row">
+          <input type="checkbox" data-bc="${a.id}" checked> ${escapeHtml(a.name)}
+        </label>`).join('') || '<div class="note">还没有账号。</div>'}
+    </div>
+    <div class="error" id="bc-error"></div>
+    <div class="note" id="bc-msg"></div>
+    <div class="modal-actions">
+      <div class="spacer"></div>
+      <button class="ghost-btn" id="bc-cancel">取消</button>
+      <button class="primary-btn" id="bc-ok">逐个填入</button>
+    </div>`);
+  $('bc-cancel').addEventListener('click', closeModal);
+  $('bc-ok').addEventListener('click', async () => {
+    const text = $('bc-text').value;
+    const ids = [...document.querySelectorAll('[data-bc]:checked')]
+      .map((b) => b.dataset.bc);
+    if (!text.trim()) { $('bc-error').textContent = '内容不能为空'; return; }
+    if (!ids.length) { $('bc-error').textContent = '没有勾选账号'; return; }
+    $('bc-ok').disabled = true;
+    $('bc-msg').textContent = '正在逐个填入（休眠账号唤醒需要几秒）…';
+    const res = await window.shell.broadcastFill(ids, text);
+    $('bc-ok').disabled = false;
+    const okNames = res.results.filter((r) => r.ok).map((r) => r.name);
+    const bad = res.results.filter((r) => !r.ok);
+    $('bc-msg').textContent =
+      (okNames.length ? `✓ 已填入：${okNames.join('、')}。切过去逐个确认发送。` : '') +
+      (bad.length ? ` ✗ 失败：${bad.map((r) => `${r.name}（${r.error || '未知'}）`).join('；')}` : '');
+    state = await window.shell.getState();
+    renderAccounts();
+  });
+  $('bc-text').focus();
+}
+
 // ---------- wire up ----------
 
 $('btn-close').addEventListener('click', () => window.shell.close());
@@ -850,6 +1242,68 @@ $('btn-max').addEventListener('click', () => window.shell.toggleMaximize());
 $('btn-add').addEventListener('click', () => openAccountModal(null));
 $('btn-batch').addEventListener('click', openBatchModal);
 $('btn-settings').addEventListener('click', openSettingsModal);
+$('btn-snippets').addEventListener('click', openSnippetsModal);
+$('btn-broadcast').addEventListener('click', openBroadcastModal);
+$('btn-sleep-all').addEventListener('click', async () => {
+  state = await window.shell.sleepAll();
+  renderAll();
+});
+$('btn-wake-all').addEventListener('click', async () => {
+  state = await window.shell.wakeAll();
+  renderAll();
+});
+$('btn-shot').addEventListener('click', () => {
+  if (state.activeId) window.shell.screenshot(state.activeId);
+});
+$('account-search').addEventListener('input', (e) => {
+  searchQuery = e.target.value;
+  renderAccounts();
+});
+$('account-sort').addEventListener('change', async (e) => {
+  state = await window.shell.setSetting('sortMode', e.target.value);
+  renderAccounts();
+});
+async function toggleSidebar() {
+  const collapsed = !(state.settings || {}).sidebarCollapsed;
+  state = await window.shell.setSetting('sidebarCollapsed', collapsed);
+  applyAppearance();
+  requestAnimationFrame(reportLayout);
+}
+$('btn-collapse').addEventListener('click', toggleSidebar);
+window.shell.onSidebarToggle(toggleSidebar);
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    toggleSidebar();
+  }
+});
+// Drag the sidebar's right edge to resize (persisted on release).
+(() => {
+  const handle = $('sidebar-resize');
+  let dragging = false;
+  handle.addEventListener('mousedown', (e) => {
+    if ((state.settings || {}).sidebarCollapsed) return;
+    dragging = true;
+    e.preventDefault();
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const w = Math.min(420, Math.max(180, e.clientX));
+    const sidebar = $('sidebar');
+    sidebar.style.width = w + 'px';
+    sidebar.style.flexBasis = w + 'px';
+    handle.style.left = (w - 3) + 'px';
+    reportLayout();
+  });
+  document.addEventListener('mouseup', async (e) => {
+    if (!dragging) return;
+    dragging = false;
+    const w = Math.min(420, Math.max(180, e.clientX));
+    state = await window.shell.setSetting('sidebarWidth', w);
+    applyAppearance();
+    requestAnimationFrame(reportLayout);
+  });
+})();
 $('btn-reload').addEventListener('click', () => {
   if (state.activeId) window.shell.reloadAccount(state.activeId);
 });
@@ -955,6 +1409,20 @@ window.shell.onXrayNotice(({ level, message }) => {
 window.shell.onToast(({ level, message }) => {
   showToast(message, level === 'error');
 });
+window.shell.onAvatar((avatars) => {
+  state.avatars = avatars;
+  renderAccounts();
+});
+window.shell.onLatency((latency) => {
+  state.latency = latency;
+  renderAccounts();
+});
+window.shell.onExit(({ id, ip }) => {
+  const a = accountById(id);
+  if (a) a.exitIp = ip;
+  renderAccounts();
+});
+setInterval(renderAccounts, 60 * 1000); // reset countdowns tick
 window.shell.onLoginExpiry((expiry) => {
   state.loginExpiry = expiry;
   renderAccounts();

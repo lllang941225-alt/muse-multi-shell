@@ -394,3 +394,95 @@ button { font-family: inherit; cursor: pointer; }
 #modal .batch-row.bad { color: var(--danger); }
 #modal .batch-host { color: var(--muted); font-size: 11.5px; word-break: break-all; }
 #modal .batch-clash { color: var(--danger); font-size: 11.5px; font-weight: 600; }
+
+/* ---------- v1.3: status/avatar/groups/hover/collapse/font ---------- */
+.avatar-img {
+  width: 100%; height: 100%; border-radius: 50%; object-fit: cover;
+  display: block;
+}
+.status-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 6px; vertical-align: 1px;
+}
+.status-dot.online { background: #28c840; }
+.status-dot.asleep { background: #98989f; }
+.status-dot.replying { background: var(--accent); animation: dot-breathe 1s ease-in-out infinite; }
+@keyframes dot-breathe {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
+#side-tools {
+  display: flex; gap: 6px; padding: 0 2px 10px;
+  -webkit-app-region: no-drag;
+}
+#account-search {
+  flex: 1; min-width: 0; font-family: inherit; font-size: 12.5px;
+  padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border);
+  background: var(--panel); color: var(--text);
+}
+#account-sort {
+  font-family: inherit; font-size: 12px; padding: 6px 4px;
+  border-radius: 9px; border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); max-width: 92px;
+}
+#side-row, #side-row2 { display: flex; gap: 8px; }
+#side-row .side-btn, #side-row2 .side-btn { flex: 1; }
+.group-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 10px 4px; font-size: 11.5px; font-weight: 700;
+  color: var(--muted); cursor: pointer; user-select: none;
+}
+.group-head:hover { color: var(--text); }
+.group-count { font-weight: 600; opacity: 0.75; }
+#hover-card {
+  position: fixed; z-index: 65; width: 250px; padding: 12px 14px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: 0 16px 44px var(--shadow);
+  pointer-events: none;
+}
+.hover-title { font-size: 13.5px; font-weight: 700; margin-bottom: 8px; }
+.hover-row {
+  display: flex; justify-content: space-between; gap: 12px;
+  font-size: 12px; padding: 3px 0; color: var(--muted);
+}
+.hover-row b {
+  color: var(--text); font-weight: 600; text-align: right;
+  word-break: break-all; min-width: 0;
+}
+#sidebar-resize {
+  position: fixed; top: 0; bottom: 0; width: 7px; z-index: 40;
+  cursor: col-resize; -webkit-app-region: no-drag;
+}
+#sidebar-resize:hover { background: var(--hover); }
+#sidebar.collapsed #app-title,
+#sidebar.collapsed #account-search,
+#sidebar.collapsed #account-sort,
+#sidebar.collapsed .account-meta,
+#sidebar.collapsed .account-key,
+#sidebar.collapsed .group-head,
+#sidebar.collapsed #side-hint,
+#sidebar.collapsed .side-btn { display: none; }
+#sidebar.collapsed { padding: 14px 8px 12px; align-items: center; }
+#sidebar.collapsed #side-tools { justify-content: center; }
+#sidebar.collapsed .account { justify-content: center; padding: 7px 4px; }
+#sidebar.collapsed #account-list { width: 100%; align-items: center; }
+.snippet-row {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 11px; margin-top: 8px;
+}
+.snippet-meta { flex: 1; min-width: 0; }
+.snippet-row .ghost-btn { padding: 6px 10px; font-size: 12.5px; }
+/* Shell UI font sizes */
+:root[data-font="small"] .account-name { font-size: 12.5px; }
+:root[data-font="small"] .account-sub { font-size: 10px; }
+:root[data-font="small"] .side-btn { font-size: 12px; }
+:root[data-font="small"] #app-title { font-size: 13.5px; }
+:root[data-font="small"] #modal { font-size: 12.5px; }
+:root[data-font="large"] .account-name { font-size: 15px; }
+:root[data-font="large"] .account-sub { font-size: 12.5px; }
+:root[data-font="large"] .side-btn { font-size: 14.5px; }
+:root[data-font="large"] #app-title { font-size: 16.5px; }
+:root[data-font="large"] .tool-btn { font-size: 13.5px; }
+:root[data-font="large"] #modal label { font-size: 13.5px; }
+:root[data-font="large"] #modal input,
+:root[data-font="large"] #modal select { font-size: 14.5px; }
