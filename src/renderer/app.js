@@ -9,6 +9,9 @@ const badges = new Set();
 const sleeping = new Set();
 const popped = new Set();
 let overlayOpen = false;
+let dismissedUpdateVersion = null; // v1.3.5: popup dismissed this run; remind next launch
+let queuedUpdatePopup = null; // update found while another modal was open
+let updatePopupVersion = null; // version shown in the open update popup, if any
 let searchQuery = '';
 const avatarCache = {}; // id -> {stamp, dataUrl}
 
@@ -307,6 +310,56 @@ function renderUpdateBanner() {
   }
 }
 
+// Release-notes summary for the update popup: strip markdown noise,
+// keep the first few meaningful lines.
+function updateNotesSummary(notes) {
+  const lines = String(notes || '').split('\n')
+    .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '· ')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  return lines.join('\n');
+}
+
+function openUpdatePopup(version, notes) {
+  if (state.locked || !$('modal-backdrop').classList.contains('hidden')) {
+    // Another modal (e.g. settings) is open: show after it closes.
+    queuedUpdatePopup = { version, notes };
+    return;
+  }
+  updatePopupVersion = version;
+  const summary = updateNotesSummary(notes);
+  openModal(`
+    <h2>⬆ 发现新版本 v${escapeHtml(version)}</h2>
+    <div class="note">当前版本 v${escapeHtml(state.appVersion || '')}。
+    点「立即更新」自动下载、校验、替换并重启，账号和登录态不动。</div>
+    ${summary ? `<div class="note" style="white-space:pre-wrap;margin-top:8px">${escapeHtml(summary)}</div>` : ''}
+    <div class="note" id="upd-status"></div>
+    <div class="modal-actions" style="margin-top:14px">
+      <button class="ghost-btn" id="upd-later">稍后再说</button>
+      <div class="spacer"></div>
+      <button class="primary-btn" id="upd-apply">立即更新</button>
+    </div>`);
+  $('upd-later').addEventListener('click', () => {
+    dismissedUpdateVersion = version; // no more popups this run
+    closeModal();
+  });
+  $('upd-apply').addEventListener('click', async () => {
+    $('upd-apply').disabled = true;
+    $('upd-later').disabled = true;
+    $('upd-apply').textContent = '更新中…';
+    $('upd-status').textContent = '正在下载更新…';
+    const res = await window.shell.applyUpdate();
+    if (!res.ok) {
+      $('upd-status').textContent = res.error;
+      $('upd-apply').disabled = false;
+      $('upd-later').disabled = false;
+      $('upd-apply').textContent = '立即更新';
+    }
+    // On success the app relaunches itself.
+  });
+}
+
 function renderAll() {
   applyAppearance();
   renderAccounts();
@@ -408,6 +461,19 @@ function closeModal() {
   $('modal-backdrop').classList.add('hidden');
   overlayOpen = false;
   reportLayout();
+  if (updatePopupVersion) {
+    // Closed without updating (稍后再说 / backdrop click): stay quiet
+    // for this version until the next launch.
+    dismissedUpdateVersion = updatePopupVersion;
+    updatePopupVersion = null;
+  }
+  if (queuedUpdatePopup && queuedUpdatePopup.version !== dismissedUpdateVersion) {
+    const q = queuedUpdatePopup;
+    queuedUpdatePopup = null;
+    openUpdatePopup(q.version, q.notes);
+  } else {
+    queuedUpdatePopup = null;
+  }
 }
 $('modal-backdrop').addEventListener('click', (e) => {
   if (e.target === $('modal-backdrop')) closeModal();
@@ -786,6 +852,7 @@ function openSettingsModal() {
     <div class="note">当前版本 v${escapeHtml(state.appVersion || '')}。
     有新版时点「立即更新」自动下载替换并重启，账号和登录态不动。</div>
     ${toggle('updateCheck', '启动时自动检查更新')}
+    ${toggle('updatePopup', '有新版时弹窗提醒', '打开软件检查到新版就弹窗，可点「立即更新」；关掉则只在侧边栏显示更新条。')}
     <label>更新源仓库（GitHub，格式 owner/repo）</label>
     <div class="row" style="align-items:center">
       <div style="flex:3"><input id="s-updaterepo" value="${escapeHtml(s.updateRepo || '')}" placeholder="owner/muse-multi-shell"></div>
@@ -887,9 +954,16 @@ function openSettingsModal() {
     if (res.hasUpdate) {
       state.update = { version: res.version, notes: res.notes };
       showUpdate(res.version, res.notes);
+      // Manual check always pops the dialog, even if dismissed earlier.
+      dismissedUpdateVersion = null;
+      queuedUpdatePopup = null;
+      updatePopupVersion = null;
+      $('modal-backdrop').classList.add('hidden');
+      openUpdatePopup(res.version, res.notes);
     } else {
       $('s-update-msg').textContent = `已是最新版（v${res.current}）。`;
       $('s-apply-update').classList.add('hidden');
+      showToast(`已是最新版（v${res.current}）`);
     }
   });
   $('s-apply-update').addEventListener('click', async () => {
@@ -1381,16 +1455,22 @@ window.shell.onLoginExpiry((expiry) => {
   state.loginExpiry = expiry;
   renderAccounts();
 });
-window.shell.onUpdateAvailable(({ version, notes }) => {
+window.shell.onUpdateAvailable(({ version, notes, popup }) => {
   state.update = { version, notes };
   renderUpdateBanner();
-  showToast(`发现新版 v${version}，点侧边栏「立即更新」升级`);
+  if (popup && version !== dismissedUpdateVersion) {
+    openUpdatePopup(version, notes);
+  } else if (!popup) {
+    showToast(`发现新版 v${version}，点侧边栏「立即更新」升级`);
+  }
 });
 window.shell.onUpdateProgress(({ phase }) => {
   const btn = $('banner-update');
   if (btn) btn.textContent = phase;
   const msg = $('s-update-msg');
   if (msg) msg.textContent = phase;
+  const updStatus = $('upd-status');
+  if (updStatus) updStatus.textContent = phase;
 });
 
 // ---------- lock screen / boot ----------
@@ -1405,6 +1485,11 @@ async function tryUnlock() {
   state = res.state;
   $('lock-screen').classList.add('hidden');
   renderAll();
+  if (queuedUpdatePopup && queuedUpdatePopup.version !== dismissedUpdateVersion) {
+    const q = queuedUpdatePopup;
+    queuedUpdatePopup = null;
+    openUpdatePopup(q.version, q.notes);
+  }
 }
 $('lock-btn').addEventListener('click', tryUnlock);
 $('lock-input').addEventListener('keydown', (e) => {

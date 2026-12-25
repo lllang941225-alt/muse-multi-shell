@@ -56,6 +56,7 @@ let settings = {
   notifyPopup: true, // v1.3.4: in-shell bottom-right reply popup cards
   hoverVideoAudio: true, // v1.3.4: unmute video preview on mouse hover
   updateCheck: true, // auto-check GitHub Releases on startup
+  updatePopup: true, // v1.3.5: popup dialog when a new version is found
   updateRepo: updateLib.UPDATE_REPO, // "owner/repo" update source
   sidebarWidth: 232, sidebarCollapsed: false, // v1.3
   uiFontSize: 'medium', // small|medium|large
@@ -1480,6 +1481,7 @@ async function checkForUpdate(manual) {
     if (pendingUpdate) {
       send('update:available', {
         version: pendingUpdate.version, notes: pendingUpdate.notes,
+        manual: !!manual, popup: settings.updatePopup !== false,
       });
     }
     return {
@@ -1584,6 +1586,7 @@ function publicState() {
       notifyPopup: settings.notifyPopup !== false,
       hoverVideoAudio: settings.hoverVideoAudio !== false,
       updateCheck: settings.updateCheck !== false,
+      updatePopup: settings.updatePopup !== false,
       updateRepo: settings.updateRepo || updateLib.UPDATE_REPO,
       sidebarWidth: Math.min(420, Math.max(180, Number(settings.sidebarWidth) || 232)),
       sidebarCollapsed: !!settings.sidebarCollapsed,
@@ -1646,7 +1649,7 @@ function registerIpc() {
   const SETTING_KEYS = [
     'closeToTray', 'globalShortcut', 'openAtLogin',
     'alwaysOnTop', 'externalInBrowser',
-    'notifyReply', 'notifySound', 'notifyPopup', 'hoverVideoAudio', 'updateCheck',
+    'notifyReply', 'notifySound', 'notifyPopup', 'hoverVideoAudio', 'updateCheck', 'updatePopup',
   ];
   ipcMain.handle('settings:set', (_e, key, value) => {
     if (key === 'sleepMinutes') {
