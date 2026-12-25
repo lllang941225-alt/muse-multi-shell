@@ -16,6 +16,11 @@ const { sharedExitIds, parseBatchImport } = require('./lib/conflicts');
 const updateLib = require('./lib/update');
 const features = require('./lib/features');
 
+// v1.3.4: hover-to-unmute video previews. The hover is a real user
+// gesture, but Chromium's autoplay policy can still block unmuting a
+// video that started muted; relax it so hover audio actually plays.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
 const HOME_URL = 'https://muse.ai';
 // Login flows may open a popup on an identity provider. Those must stay
 // inside this account's session, otherwise the sign-in result never comes
@@ -48,6 +53,8 @@ let settings = {
   sleepMinutes: 10, // inactive view sleep delay; 0 = never (v1.2)
   notifyReply: true, // system notification when a background account replies
   notifySound: false, // notification sound (default silent)
+  notifyPopup: true, // v1.3.4: in-shell bottom-right reply popup cards
+  hoverVideoAudio: true, // v1.3.4: unmute video preview on mouse hover
   updateCheck: true, // auto-check GitHub Releases on startup
   updateRepo: updateLib.UPDATE_REPO, // "owner/repo" update source
   sidebarWidth: 232, sidebarCollapsed: false, // v1.3
@@ -470,6 +477,7 @@ function createView(account) {
       } else {
         entry.retries4xx = 0;
         scheduleAvatarCapture(account, entry);
+        injectHoverAudio(entry);
       }
     } catch { /* page not ready / navigated away */ }
   });
@@ -558,13 +566,14 @@ function createView(account) {
     });
   });
 
-  view.webContents.on('page-title-updated', () => {
+  view.webContents.on('page-title-updated', (_event, title) => {
     const visible = account.id === activeId || account.id === splitId || entry.popped;
     if (!visible && !badgeSet.has(account.id)) {
       badgeSet.add(account.id);
       updateTrayIcon();
       send('badge:update', { id: account.id, has: true });
-      notifyReply(account);
+      // Summary line = page (chat) title only; chat content is never read.
+      notifyReply(account, title);
     }
   });
   attachShortcuts(view.webContents, account.id);
@@ -683,16 +692,23 @@ function popOut(id) {
   layoutViews();
 }
 
-// System notification when a background account gets a reply (title
-// change). Only fires on the transition into "unread", not per title
-// tick while streaming. Clicking switches to that account.
-function notifyReply(account) {
-  if (settings.notifyReply === false || locked) return;
+// Notifications when a background account gets a reply (title change).
+// Only fires on the transition into "unread", not per title tick while
+// streaming, and never for the account currently on screen (active,
+// split, or popped out — the caller already filters those). Two
+// channels, independently switchable: Windows system notification and
+// the in-shell bottom-right popup card (v1.3.4). Clicking either
+// switches to that account. Summary is the page/chat title only.
+function notifyReply(account, title) {
+  if (locked) return;
+  const summary = cleanTitleSummary(title);
+  if (settings.notifyPopup !== false) showReplyPopup(account, summary);
+  if (settings.notifyReply === false) return;
   try {
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: account.name,
-      body: '有新回复，点击查看',
+      body: summary || '有新回复，点击查看',
       silent: settings.notifySound !== true,
       icon: path.join(__dirname, 'assets', 'icon.png'),
     });
@@ -702,6 +718,265 @@ function notifyReply(account) {
     });
     n.show();
   } catch { /* notifications unavailable; badge still shows */ }
+}
+
+function cleanTitleSummary(title) {
+  let t = String(title || '').replace(/\s+/g, ' ').trim();
+  // Strip leading unread counters like "(2) " and trailing site name.
+  t = t.replace(/^\(\d+\)\s*/, '').replace(/\s*[|·-]\s*Muse.*$/i, '').trim();
+  if (!t || /^muse$/i.test(t)) return '';
+  return t.length > 60 ? t.slice(0, 60) + '…' : t;
+}
+
+// ---- v1.3.4: bottom-right reply popup ----
+// A small frameless always-on-top window pinned to the main window's
+// bottom-right corner (screen work area if the main window is hidden),
+// because the account WebContentsView covers the renderer, so an HTML
+// toast there would sit underneath the page. Cards stack (max 3),
+// auto-dismiss after 6s, click jumps to the account, ✕ closes.
+let popupWindow = null;
+let popupCards = []; // [{id, name, summary, color, avatar, timer}]
+const POPUP_W = 340;
+const POPUP_CARD_H = 78;
+const POPUP_GAP = 10;
+
+function avatarDataUrl(id) {
+  try {
+    const file = avatarFile(id);
+    if (!file) return null;
+    const buf = fs.readFileSync(file);
+    if (buf.length > 512 * 1024) return null;
+    const ext = path.extname(file).slice(1).toLowerCase();
+    const mime = ext === 'jpg' ? 'jpeg' : ext;
+    return `data:image/${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+function popupBounds() {
+  const h = popupCards.length * POPUP_CARD_H
+    + Math.max(0, popupCards.length - 1) * POPUP_GAP + 16;
+  let anchor;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+      && !mainWindow.isMinimized()) {
+    anchor = mainWindow.getBounds();
+  } else {
+    anchor = screen.getPrimaryDisplay().workArea;
+  }
+  return {
+    x: Math.round(anchor.x + anchor.width - POPUP_W - 18),
+    y: Math.round(anchor.y + anchor.height - h - 18),
+    width: POPUP_W,
+    height: h,
+  };
+}
+
+const POPUP_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+  body { background: transparent; overflow: hidden; padding: 8px; }
+  .card { display: flex; gap: 10px; align-items: center; height: 78px;
+    padding: 12px 34px 12px 14px; margin-bottom: 10px; position: relative;
+    background: rgba(30,30,36,.94); color: #f2f2f5; border-radius: 14px;
+    box-shadow: 0 8px 28px rgba(0,0,0,.35); cursor: pointer;
+    animation: slide .25s ease-out; }
+  .card:last-child { margin-bottom: 0; }
+  @keyframes slide { from { transform: translateX(40px); opacity: 0; }
+    to { transform: none; opacity: 1; } }
+  .avatar { width: 44px; height: 44px; border-radius: 50%; flex: none;
+    object-fit: cover; display: flex; align-items: center;
+    justify-content: center; font-size: 19px; font-weight: 600; color: #fff; }
+  .texts { min-width: 0; }
+  .name { font-size: 14px; font-weight: 600; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
+  .summary { font-size: 12.5px; color: #b9b9c4; margin-top: 3px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .close { position: absolute; top: 6px; right: 8px; width: 22px; height: 22px;
+    border: none; border-radius: 50%; background: transparent; color: #9a9aa6;
+    font-size: 13px; cursor: pointer; }
+  .close:hover { background: rgba(255,255,255,.12); color: #fff; }
+</style></head><body><div id="cards"></div><script>
+  window.__render = (cards) => {
+    const box = document.getElementById('cards');
+    box.textContent = '';
+    for (const c of cards) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      let av;
+      if (c.avatar) {
+        av = document.createElement('img');
+        av.src = c.avatar;
+      } else {
+        av = document.createElement('div');
+        av.textContent = (c.name || '?').trim().charAt(0).toUpperCase();
+        av.style.background = c.color || '#5b7fff';
+      }
+      av.className = 'avatar';
+      const texts = document.createElement('div');
+      texts.className = 'texts';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = c.name + ' 有新回复';
+      const summary = document.createElement('div');
+      summary.className = 'summary';
+      summary.textContent = c.summary || '点击查看';
+      texts.append(name, summary);
+      const close = document.createElement('button');
+      close.className = 'close';
+      close.textContent = '✕';
+      close.onclick = (e) => { e.stopPropagation(); window.popup.close(c.id); };
+      card.append(av, texts, close);
+      card.onclick = () => window.popup.open(c.id);
+      box.appendChild(card);
+    }
+  };
+</script></body></html>`;
+
+function renderPopup() {
+  if (!popupCards.length) {
+    if (popupWindow && !popupWindow.isDestroyed()) popupWindow.hide();
+    return;
+  }
+  if (!popupWindow || popupWindow.isDestroyed()) {
+    popupWindow = new BrowserWindow({
+      ...popupBounds(),
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      focusable: false,
+      resizable: false,
+      movable: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'popup-preload.js'),
+        sandbox: true,
+        contextIsolation: true,
+      },
+    });
+    popupWindow.setAlwaysOnTop(true, 'screen-saver');
+    popupWindow.loadURL('data:text/html;charset=utf-8,'
+      + encodeURIComponent(POPUP_HTML));
+    popupWindow.on('closed', () => { popupWindow = null; });
+  }
+  const payload = JSON.stringify(popupCards.map(
+    ({ id, name, summary, color, avatar }) => ({ id, name, summary, color, avatar })));
+  const apply = () => {
+    if (!popupWindow || popupWindow.isDestroyed()) return;
+    popupWindow.setBounds(popupBounds());
+    popupWindow.webContents.executeJavaScript(
+      `window.__render && window.__render(${payload})`).catch(() => {});
+    popupWindow.showInactive();
+  };
+  if (popupWindow.webContents.isLoading()) {
+    popupWindow.webContents.once('did-finish-load', apply);
+  } else {
+    apply();
+  }
+}
+
+function dismissPopupCard(id) {
+  const i = popupCards.findIndex((c) => c.id === id);
+  if (i < 0) return;
+  clearTimeout(popupCards[i].timer);
+  popupCards.splice(i, 1);
+  renderPopup();
+}
+
+function showReplyPopup(account, summary) {
+  dismissPopupCard(account.id); // refresh instead of stacking duplicates
+  const card = {
+    id: account.id,
+    name: account.name,
+    summary,
+    color: account.color || null,
+    avatar: avatarDataUrl(account.id),
+    timer: setTimeout(() => dismissPopupCard(account.id), 6000),
+  };
+  popupCards.push(card);
+  while (popupCards.length > 3) {
+    clearTimeout(popupCards[0].timer);
+    popupCards.shift();
+  }
+  renderPopup();
+}
+
+ipcMain.on('popup:open', (_e, id) => {
+  dismissPopupCard(id);
+  showMainWindow();
+  activateAccount(id);
+});
+ipcMain.on('popup:close', (_e, id) => dismissPopupCard(id));
+
+// ---- v1.3.4: hover a video preview to hear it ----
+// Injected into each account page. Event delegation + hit-testing by
+// pointer position, so dynamically loaded videos and overlay-covered
+// previews both work. Hover unmutes (moderate volume) and plays;
+// leaving restores mute. Nothing else on the page is touched.
+const HOVER_AUDIO_SCRIPT = `(() => {
+  if (window.__shellHoverAudioInstalled) return;
+  window.__shellHoverAudioInstalled = true;
+  const ours = new WeakMap(); // video -> {muted, volume} before we touched it
+  let current = null;
+  const videoAt = (x, y) => {
+    for (const v of document.querySelectorAll('video')) {
+      const r = v.getBoundingClientRect();
+      if (r.width > 40 && r.height > 40
+          && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        return v;
+      }
+    }
+    return null;
+  };
+  const restore = (v) => {
+    if (!v || !ours.has(v)) return;
+    const prev = ours.get(v);
+    v.muted = prev.muted;
+    v.volume = prev.volume;
+    ours.delete(v);
+    if (current === v) current = null;
+  };
+  document.addEventListener('mouseover', (e) => {
+    if (!window.__shellHoverAudioEnabled) return;
+    const v = videoAt(e.clientX, e.clientY);
+    if (!v) { restore(current); return; }
+    if (v === current) return;
+    restore(current);
+    if (!ours.has(v)) ours.set(v, { muted: v.muted, volume: v.volume });
+    current = v;
+    v.muted = false;
+    if (v.volume < 0.1) v.volume = 0.8;
+    const p = v.play();
+    if (p && p.catch) p.catch(() => {});
+  }, true);
+  document.addEventListener('mouseout', (e) => {
+    if (!current) return;
+    if (!videoAt(e.clientX, e.clientY)) restore(current);
+  }, true);
+  document.addEventListener('mouseleave', () => restore(current), true);
+  window.__shellHoverAudioRestore = () => restore(current);
+})();`;
+
+function injectHoverAudio(entry) {
+  if (!entry || entry.view.webContents.isDestroyed()) return;
+  const enabled = settings.hoverVideoAudio !== false;
+  entry.view.webContents.executeJavaScript(
+    `window.__shellHoverAudioEnabled = ${enabled};\n${HOVER_AUDIO_SCRIPT}`)
+    .catch(() => {});
+}
+
+function applyHoverAudioSetting() {
+  for (const entry of views.values()) {
+    if (settings.hoverVideoAudio === false
+        && !entry.view.webContents.isDestroyed()) {
+      entry.view.webContents.executeJavaScript(
+        'window.__shellHoverAudioEnabled = false;'
+        + 'window.__shellHoverAudioRestore && window.__shellHoverAudioRestore();')
+        .catch(() => {});
+    } else {
+      injectHoverAudio(entry);
+    }
+  }
 }
 
 // Login-state expiry per account, from the latest muse.ai cookie
@@ -1157,6 +1432,13 @@ function createMainWindow() {
   };
   mainWindow.on('resize', rememberBounds);
   mainWindow.on('move', rememberBounds);
+  const followPopup = () => {
+    if (popupCards.length && popupWindow && !popupWindow.isDestroyed()) {
+      popupWindow.setBounds(popupBounds());
+    }
+  };
+  mainWindow.on('resize', followPopup);
+  mainWindow.on('move', followPopup);
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
@@ -1299,6 +1581,8 @@ function publicState() {
         ? settings.sleepMinutes : 10,
       notifyReply: settings.notifyReply !== false,
       notifySound: settings.notifySound === true,
+      notifyPopup: settings.notifyPopup !== false,
+      hoverVideoAudio: settings.hoverVideoAudio !== false,
       updateCheck: settings.updateCheck !== false,
       updateRepo: settings.updateRepo || updateLib.UPDATE_REPO,
       sidebarWidth: Math.min(420, Math.max(180, Number(settings.sidebarWidth) || 232)),
@@ -1362,7 +1646,7 @@ function registerIpc() {
   const SETTING_KEYS = [
     'closeToTray', 'globalShortcut', 'openAtLogin',
     'alwaysOnTop', 'externalInBrowser',
-    'notifyReply', 'notifySound', 'updateCheck',
+    'notifyReply', 'notifySound', 'notifyPopup', 'hoverVideoAudio', 'updateCheck',
   ];
   ipcMain.handle('settings:set', (_e, key, value) => {
     if (key === 'sleepMinutes') {
@@ -1447,6 +1731,12 @@ function registerIpc() {
     }
     if (key === 'alwaysOnTop' && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setAlwaysOnTop(!!value);
+    }
+    if (key === 'hoverVideoAudio') applyHoverAudioSetting();
+    if (key === 'notifyPopup' && !value) {
+      for (const c of popupCards) clearTimeout(c.timer);
+      popupCards = [];
+      renderPopup();
     }
     return publicState();
   });
